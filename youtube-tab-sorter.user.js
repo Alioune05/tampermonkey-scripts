@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.3.1
+// @version      1.3.3
 // @description  Track and sort your YouTube videos by duration via a floating panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -27,36 +27,67 @@
   // ---------------------------------------------------------------------------
   // Duration extraction
   // ---------------------------------------------------------------------------
+  function moviePlayer() {
+    return document.querySelector('#movie_player, #shorts-player, .html5-video-player');
+  }
+
   // Player metadata for the requested video, or null if the page still holds
   // the previous video's data (SPA navigation updates it asynchronously).
+  // getPlayerResponse() tracks the current video; ytInitialPlayerResponse
+  // often still describes the previous one after an in-page navigation.
   function videoDetails(vid) {
     try {
-      const details = window.ytInitialPlayerResponse?.videoDetails;
+      const player = moviePlayer();
+      const response = (typeof player?.getPlayerResponse === 'function' && player.getPlayerResponse())
+        || window.ytInitialPlayerResponse;
+      const details = response?.videoDetails;
       if (!details) return null;
       if (vid && details.videoId && details.videoId !== vid) return null;
       return details;
     } catch (_) { return null; }
   }
 
-  // While an ad plays, the <video> element and the progress bar describe the
-  // ad, not the video: metadata is then the only trustworthy source.
-  function getDuration(vid) {
-    if (!isAdPlaying()) {
-      const video = document.querySelector('video');
-      if (video && video.duration && isFinite(video.duration)) return Math.round(video.duration);
-
-      const el = document.querySelector('.ytp-time-duration');
-      if (el && el.textContent) {
-        const parts = el.textContent.trim().split(':').map(Number);
-        if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-        if (parts.length === 2) return parts[0] * 60 + parts[1];
-      }
-    }
-
-    const seconds = videoDetails(vid)?.lengthSeconds;
-    if (seconds) return parseInt(seconds, 10);
-
+  function parseClock(text) {
+    if (!text) return null;
+    const parts = text.trim().split(':').map(Number);
+    if (parts.some(n => Number.isNaN(n))) return null;
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
     return null;
+  }
+
+  // A leftover pre-roll is typically 6–60s and much shorter than the video.
+  function looksLikeAdDuration(playerSec, metaSec) {
+    if (playerSec == null || metaSec == null) return false;
+    return playerSec <= 60 && playerSec < metaSec * 0.5;
+  }
+
+  // While an ad plays, the <video> element and the progress bar describe the
+  // ad, not the video. They can still hold that duration for a moment after
+  // the ad ends, so metadata wins whenever it is available.
+  function getDuration(vid) {
+    const metaSec = parseInt(videoDetails(vid)?.lengthSeconds, 10);
+    const trustedMeta = Number.isFinite(metaSec) && metaSec > 0 ? metaSec : null;
+
+    if (isAdPlaying()) return trustedMeta;
+
+    const video = document.querySelector('video');
+    const playerSec = (video && video.duration && isFinite(video.duration))
+      ? Math.round(video.duration) : null;
+    if (playerSec && !looksLikeAdDuration(playerSec, trustedMeta)) return playerSec;
+
+    const barSec = parseClock(document.querySelector('.ytp-time-duration')?.textContent);
+    if (barSec && !looksLikeAdDuration(barSec, trustedMeta)) return barSec;
+
+    return trustedMeta;
+  }
+
+  // Don't replace a real duration with a leftover ad duration.
+  function mergeDuration(incoming, existing) {
+    if (incoming == null) return existing ?? null;
+    if (existing == null) return incoming;
+    if (looksLikeAdDuration(incoming, existing)) return existing;
+    return incoming;
   }
 
   function formatDuration(s) {
@@ -415,12 +446,12 @@
   });
 
   function isAdPlaying() {
-    const player = document.querySelector('.html5-video-player');
+    const player = moviePlayer();
     return player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'));
   }
 
   function waitForAdToEnd(callback) {
-    const player = document.querySelector('.html5-video-player');
+    const player = moviePlayer();
     if (!player || !isAdPlaying()) { callback(); return; }
     const observer = new MutationObserver(() => {
       if (!player.classList.contains('ad-showing') && !player.classList.contains('ad-interrupting')) {
@@ -472,8 +503,9 @@
     // Preserve isShort=true if already set — YouTube redirects /shorts/id to /watch?v=id
     const isShort = location.pathname.startsWith('/shorts/') || !!store[vid]?.isShort;
     // The player may not expose the duration yet: keep the known one rather
-    // than nulling it, which would send the video to the end of the list
-    const knownDuration = duration ?? store[vid]?.duration ?? null;
+    // than nulling it, which would send the video to the end of the list.
+    // Also keep a previously stored real duration over a leftover ad.
+    const knownDuration = mergeDuration(duration, store[vid]?.duration);
     // Don't overwrite a good title with a generic one
     if (!titleIsGeneric || !store[vid]?.title || store[vid].title === vid) {
       store[vid] = { vid, title, channel, duration: knownDuration, isShort, ts: Date.now() };
@@ -488,7 +520,7 @@
     saveCursor(sortedItems(store, GM_getValue(ORDER_KEY, 'asc')), vid);
     updateDot();
 
-    if ((duration == null || titleIsGeneric) && attempt < 15) {
+    if ((duration == null || titleIsGeneric || isAdPlaying()) && attempt < 15) {
       setTimeout(() => registerCurrentVideo(attempt + 1, run), 1000);
     }
   }
@@ -1127,63 +1159,44 @@
   }, 1000);
 
   // ---------------------------------------------------------------------------
-  // Shortcut: Shift+N → skip to next video and remove current from list
+  // Shortcuts: Shift+N (next+remove), Ctrl+N (next keep), Shift+P (previous)
   // ---------------------------------------------------------------------------
-  document.addEventListener('keydown', (e) => {
-    if (e.shiftKey && e.key === 'N') {
-      const vid = currentVid();
-      if (!vid) return;
+  // YouTube's own Shift+N/P jumps to the recommended/playlist next video, which
+  // can land far from the next item in this list. Capture the keys first.
+  // Key-repeat would also skip many items while the key is held.
+  function isTypingTarget(el) {
+    if (!el || el === document || el === document.body) return false;
+    const tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+  }
 
-      const store = loadStore();
-      const order = GM_getValue(ORDER_KEY, 'asc');
-      const items = sortedItems(store, order);
-      const next = nextItem(items, vid); // retour au début si dernière
-
+  function skipFromShortcut(removeCurrent, direction) {
+    const vid = currentVid();
+    if (!vid) return;
+    const store = loadStore();
+    const items = sortedItems(store, GM_getValue(ORDER_KEY, 'asc'));
+    const target = direction === 'prev' ? prevItem(items, vid) : nextItem(items, vid);
+    if (removeCurrent) {
       delete store[vid];
       saveStore(store);
-
-      if (next && next.vid !== vid) {
-        goToVideo(next.vid);
-      }
     }
-  });
+    if (target && target.vid !== vid) goToVideo(target.vid);
+  }
 
-  // ---------------------------------------------------------------------------
-  // Shortcut: Ctrl+N → skip to next video WITHOUT removing current from list
-  // ---------------------------------------------------------------------------
-  document.addEventListener('keydown', (e) => {
-    if (e.ctrlKey && e.key === 'n') {
-      const vid = currentVid();
-      if (!vid) return;
+  window.addEventListener('keydown', (e) => {
+    if (e.repeat || isTypingTarget(e.target)) return;
 
-      const store = loadStore();
-      const order = GM_getValue(ORDER_KEY, 'asc');
-      const items = sortedItems(store, order);
-      const next = nextItem(items, vid);
+    const shiftN = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyN';
+    const ctrlN  = e.ctrlKey && !e.shiftKey && !e.metaKey && !e.altKey && e.code === 'KeyN';
+    const shiftP = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyP';
+    if (!shiftN && !ctrlN && !shiftP) return;
 
-      if (next && next.vid !== vid) {
-        goToVideo(next.vid);
-      }
-    }
-  });
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
 
-  // ---------------------------------------------------------------------------
-  // Shortcut: Shift+P → go to previous video without removing current from list
-  // ---------------------------------------------------------------------------
-  document.addEventListener('keydown', (e) => {
-    if (e.shiftKey && e.key === 'P') {
-      const vid = currentVid();
-      if (!vid) return;
-
-      const store = loadStore();
-      const order = GM_getValue(ORDER_KEY, 'asc');
-      const items = sortedItems(store, order);
-      const prev = prevItem(items, vid);
-
-      if (prev && prev.vid !== vid) {
-        goToVideo(prev.vid);
-      }
-    }
-  });
+    if (shiftP) skipFromShortcut(false, 'prev');
+    else skipFromShortcut(shiftN, 'next');
+  }, true);
 
 })();
