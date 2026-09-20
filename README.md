@@ -57,10 +57,21 @@ dialog dismissal in the script.
 Click through the Facebook and Google consent screens of the Riot Games login,
 then close the tab once `authenticate.riotgames.com` confirms the handshake.
 
-Known limitation: the check that decides whether a page belongs to a Riot flow
-matches the string `riotgames` in the URL instead of parsing `redirect_uri` and
-comparing its host. It should be tightened before these are relied on, since the
-scripts approve an OAuth consent on your behalf.
+These approve an OAuth consent on your behalf, so they only act on a request they
+can verify: the flow parameters (`redirect_uri`, `app_domain`, `continue`, `next`)
+are parsed, and their host has to be `riotgames.com` or a subdomain of it. A URL
+that merely mentions `riotgames` in a path or a lookalike host is refused. The
+provider hides the request on later steps (the privacy interstitial, a password or
+2FA prompt), so having seen a verified request is remembered per tab for ten
+minutes, and the consent click needs that.
+
+The success tab is closed only when the flow was driven by the script and the
+panel shows no error, which means a login finished by hand, or a failure you need
+to read, leaves the tab open.
+
+Two things to know if they ever go quiet: a refusal is reported with
+`console.debug` (enable Verbose in the devtools console), and if Riot moves its
+callback to another domain the fix is to add that host to `RIOT_HOSTS`.
 
 ## Development
 
