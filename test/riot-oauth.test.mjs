@@ -75,6 +75,24 @@ test('the Google consent step is recognised through continue', () => {
   assert.equal(riotFlow(GOOGLE, href), true);
 });
 
+// The URL Facebook actually serves the Continue button on, copied verbatim from
+// a real Riot login. Every params[...] value is a JSON literal, so the redirect
+// arrives quoted and with escaped slashes.
+test('the real Facebook GDP consent URL is a Riot flow', () => {
+  const href = 'https://www.facebook.com/privacy/consent/?flow=gdp'
+    + '&params%5Bapp_id%5D=344190606773871'
+    + '&params%5Bnext%5D=%22confirm%22'
+    + '&params%5Bredirect_uri%5D=%22https%3A%5C%2F%5C%2Fauthenticate.riotgames.com'
+    + '%5C%2Fredirects%5C%2Ffacebook%22'
+    + '&params%5Bscope%5D=%5B%22email%22%5D'
+    + '&params%5Bsteps%5D=%7B%7D'
+    + '&source=gdp_delegated';
+  assert.equal(riotFlow(FACEBOOK, href), true);
+
+  const elsewhere = href.replace('authenticate.riotgames.com', 'evil.example');
+  assert.equal(riotFlow(FACEBOOK, elsewhere), false, 'another redirect must not pass');
+});
+
 // Facebook's GDP interstitial wraps the original request as params[redirect_uri]
 // (and sometimes as a JSON blob). That is the page with the Continue button, and
 // it is often the first URL the script actually runs on: /dialog/oauth 302s.

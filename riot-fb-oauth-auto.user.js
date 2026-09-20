@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Riot Games Facebook OAuth Auto
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.1.1
+// @version      1.1.2
 // @description  Automatically click through the Riot Games Facebook OAuth page and close on success
 // @icon         https://www.facebook.com/favicon.ico
 // @match        *://www.facebook.com/dialog/oauth*
@@ -53,26 +53,29 @@
   }
 
   // Facebook hides the request in more than one wrapper: ?next= on /login, a
-  // path-relative /dialog/oauth, PHP-style params[redirect_uri] on the GDP
-  // consent page, or a JSON blob in ?params=. Two levels covers the chain
-  // GDP → login → dialog without treating an arbitrary query value as a signal.
+  // path-relative /dialog/oauth, and on the GDP interstitial a PHP-style
+  // params[redirect_uri] whose value is a JSON literal, quotes and escaped
+  // slashes included ("https:\/\/authenticate.riotgames.com\/..."). Two levels
+  // of recursion cover the chain GDP -> login -> dialog without ever treating
+  // an arbitrary query value as a signal.
   function isRiotFlowUrl(href, depth = 0) {
     let url;
-    try { url = new URL(href); } catch (_) {
-      try { url = new URL(href, location.href); } catch (_) { return false; }
-    }
+    try { url = new URL(href, location.href); } catch (_) { return false; }
     const values = [];
-    for (const [key, value] of url.searchParams) {
-      if (!value) continue;
+    for (const [key, raw] of url.searchParams) {
+      if (!raw) continue;
       const name = (key.match(/\[([^\]]+)\]$/) || [null, key])[1];
-      if (FLOW_PARAMS.includes(name)) values.push(value);
-      if (value[0] === '{' || value[0] === '[') {
-        try {
-          JSON.parse(value, (k, v) => {
-            if (typeof v === 'string' && FLOW_PARAMS.includes(k)) values.push(v);
-            return v;
-          });
-        } catch (_) {}
+      let value = raw;
+      if (raw[0] === '"' || raw[0] === '{' || raw[0] === '[') {
+        try { value = JSON.parse(raw); } catch (_) {}
+      }
+      if (typeof value === 'string') {
+        if (FLOW_PARAMS.includes(name)) values.push(value);
+      } else if (value && typeof value === 'object') {
+        JSON.stringify(value, (k, v) => {
+          if (typeof v === 'string' && FLOW_PARAMS.includes(k)) values.push(v);
+          return v;
+        });
       }
     }
     for (const value of values) {
@@ -231,19 +234,14 @@
       if ((CONTINUE_PREFIXES.some(p => label.startsWith(p) || label.includes(p)) ||
            CONTINUE_PREFIXES.some(p => text.startsWith(p))) && isShown(el)) return el;
     }
+    // The GDP modal wraps the label in nothing but role="none" divs, so there
+    // may be no button to walk up to. Clicking the label works anyway: the
+    // event bubbles to whichever ancestor React bound the handler on.
     for (const span of document.querySelectorAll('span')) {
       const text = span.textContent.trim().toLowerCase();
       if (!CONTINUE_PREFIXES.some(p => text.startsWith(p))) continue;
-      let node = span.parentElement;
-      while (node && node !== document.body) {
-        if (node.tagName === 'BUTTON' ||
-            node.getAttribute('role') === 'button' ||
-            node.tagName === 'A') {
-          return isShown(node) ? node : null;
-        }
-        node = node.parentElement;
-      }
-      return isShown(span) ? span : null;
+      const target = span.closest('[role="button"],[role="link"],button,a') || span;
+      if (isShown(target)) return target;
     }
     return null;
   }
