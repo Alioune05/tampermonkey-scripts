@@ -1,18 +1,17 @@
 // ==UserScript==
 // @name         Riot Games Google OAuth Auto
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.0.0
+// @version      1.0.1
 // @description  Automatically click through the Riot Games Google OAuth page and close on success
 // @icon         https://www.google.com/favicon.ico
 // @match        *://accounts.google.com/v3/signin/accountchooser*
 // @match        *://accounts.google.com/AccountChooser*
 // @match        *://accounts.google.com/signin/oauth/consent*
 // @match        *://authenticate.riotgames.com/*
-// @grant        GM_closeTab
 // @grant        window.close
 // @run-at       document-idle
-// @updateURL    https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/master/riot-google-oauth-auto.user.js
-// @downloadURL  https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/master/riot-google-oauth-auto.user.js
+// @updateURL    https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/riot-google-oauth-auto.user.js
+// @downloadURL  https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/riot-google-oauth-auto.user.js
 // @homepageURL  https://github.com/Alioune05/tampermonkey-scripts
 // @supportURL   https://github.com/Alioune05/tampermonkey-scripts/issues
 // ==/UserScript==
@@ -42,16 +41,9 @@
   // once the OAuth handshake completes. Close as soon as the panel renders.
   // ---------------------------------------------------------------------------
   if (location.hostname === 'authenticate.riotgames.com') {
-    function closeTab() {
-      if (typeof GM_closeTab !== 'undefined') {
-        GM_closeTab();
-      }
-      window.close();
-    }
-
     function tryClose() {
       const title = document.querySelector('[data-testid="panel-title"]');
-      if (title) { closeTab(); return true; }
+      if (title) { window.close(); return true; }
       return false;
     }
 

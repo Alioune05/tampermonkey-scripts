@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.4.0
+// @version      1.4.1
 // @description  Track and sort your YouTube videos by duration via a floating panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -800,13 +800,13 @@
     btnIcon.alt = '';
 
     const btnLabel = document.createElement('span');
-    btnLabel.textContent = 'Sort tabs';
+    btnLabel.textContent = 'Trier';
 
     const btnDot = document.createElement('span');
     btnDot.id = 'yts-dot';
     btnDot.setAttribute('style', `display:inline-block; width:7px; height:7px; border-radius:50%;
       background:#555; margin-left:4px; vertical-align:middle; flex-shrink:0;`);
-    btnDot.title = 'Checking...';
+    btnDot.title = 'Vérification...';
 
     btn.appendChild(btnIcon);
     btn.appendChild(btnLabel);
@@ -863,9 +863,9 @@
       return svg;
     }
 
-    // ASC  = lignes croissantes + flèche vers le bas (court → long)
+    // ASC  = rising bars + arrow down (short to long)
     const ICON_ASC  = 'M4 6h8v2H4zm0 4h12v2H4zm0 4h16v2H4zm11 4l4-4h-3v-3h-2v3h-3z';
-    // DESC = lignes décroissantes + flèche vers le haut (long → court)
+    // DESC = falling bars + arrow up (long to short)
     const ICON_DESC = 'M4 6h16v2H4zm0 4h12v2H4zm0 4h8v2H4zm11-6l-4 4h3v3h2v-3h3z';
 
     const btnSort = document.createElement('button');
@@ -878,27 +878,27 @@
     btnPause.title = 'Pause tous les onglets';
     btnPause.appendChild(makeSvgIcon('M6 19h4V5H6v14zm8-14v14h4V5h-4z'));
 
-    // Prev (Shift+P): go to previous video without removing current
+    // Prev (Shift+P): go to the previous video without removing the current one
     const btnPrev = document.createElement('button');
     btnPrev.setAttribute('style', iconBtnStyle(false));
-    btnPrev.title = 'Previous (Shift+P)';
+    btnPrev.title = 'Précédente (Shift+P)';
     btnPrev.appendChild(makeSvgIcon('M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z'));
 
     // Skip+Remove (Shift+N): go to next and remove current from list
     const btnSkipRemove = document.createElement('button');
     btnSkipRemove.setAttribute('style', iconBtnStyle(false));
-    btnSkipRemove.title = 'Next & remove (Shift+N)';
+    btnSkipRemove.title = 'Suivante et retirer (Shift+N)';
     btnSkipRemove.appendChild(makeSvgIcon('M4 18l8.5-6L4 6v12zm9 0l8.5-6L13 6v12z'));
 
     // Skip Keep (Ctrl+N): go to next without removing current from list
     const btnSkipKeep = document.createElement('button');
     btnSkipKeep.setAttribute('style', iconBtnStyle(false));
-    btnSkipKeep.title = 'Next (keep in list, Ctrl+N)';
+    btnSkipKeep.title = 'Suivante, garder dans la liste (Ctrl+N)';
     btnSkipKeep.appendChild(makeSvgIcon('M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z'));
 
     const btnRefresh = document.createElement('button');
     btnRefresh.setAttribute('style', iconBtnStyle(false));
-    btnRefresh.title = 'Refresh les durées';
+    btnRefresh.title = 'Rafraîchir les durées';
     btnRefresh.appendChild(makeSvgIcon('M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z'));
 
     const btnClear = document.createElement('button');
@@ -999,7 +999,7 @@
       if (items.length === 0) {
         const empty = document.createElement('div');
         empty.setAttribute('style', S.empty);
-        empty.textContent = 'No videos tracked yet. Watch a YouTube video to track it.';
+        empty.textContent = 'Aucune vidéo suivie. Lance une vidéo YouTube pour l\'ajouter.';
         listEl.appendChild(empty);
         return;
       }
@@ -1040,7 +1040,7 @@
         delBtn.setAttribute('style', `all:unset; box-sizing:border-box; flex-shrink:0; padding:4px 7px;
           border-radius:4px; color:#555; font-size:14px; cursor:pointer; line-height:1;`);
         delBtn.textContent = '✕';
-        delBtn.title = 'Remove from list';
+        delBtn.title = 'Retirer de la liste';
         delBtn.addEventListener('mouseover', () => { delBtn.style.color = '#f1f1f1'; delBtn.style.background = '#333'; });
         delBtn.addEventListener('mouseout',  () => { delBtn.style.color = '#555';   delBtn.style.background = ''; });
         delBtn.addEventListener('click', (e) => {
@@ -1129,7 +1129,7 @@
       document.querySelector('video')?.pause();
     });
 
-    const REFRESH_TITLE = 'Refresh les durées (shift = tout refetch)';
+    const REFRESH_TITLE = 'Rafraîchir les durées (shift = tout re-télécharger)';
     btnRefresh.title = REFRESH_TITLE;
 
     // Reflects the shared queue, so the spinner and the counter survive a page

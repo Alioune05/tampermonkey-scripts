@@ -1,18 +1,17 @@
 // ==UserScript==
 // @name         Riot Games Facebook OAuth Auto
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.0.0
+// @version      1.0.1
 // @description  Automatically click through the Riot Games Facebook OAuth page and close on success
 // @icon         https://www.facebook.com/favicon.ico
 // @match        *://www.facebook.com/dialog/oauth*
 // @match        *://www.facebook.com/privacy/consent*
 // @match        *://www.facebook.com/login*
 // @match        *://authenticate.riotgames.com/*
-// @grant        GM_closeTab
 // @grant        window.close
 // @run-at       document-idle
-// @updateURL    https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/master/riot-fb-oauth-auto.user.js
-// @downloadURL  https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/master/riot-fb-oauth-auto.user.js
+// @updateURL    https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/riot-fb-oauth-auto.user.js
+// @downloadURL  https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/riot-fb-oauth-auto.user.js
 // @homepageURL  https://github.com/Alioune05/tampermonkey-scripts
 // @supportURL   https://github.com/Alioune05/tampermonkey-scripts/issues
 // ==/UserScript==
@@ -26,16 +25,9 @@
   // panel is in the DOM (the page is React-rendered so we need an observer).
   // ---------------------------------------------------------------------------
   if (location.hostname === 'authenticate.riotgames.com') {
-    function closeTab() {
-      if (typeof GM_closeTab !== 'undefined') {
-        GM_closeTab();
-      }
-      window.close();
-    }
-
     function tryClose() {
       const title = document.querySelector('[data-testid="panel-title"]');
-      if (title) { closeTab(); return true; }
+      if (title) { window.close(); return true; }
       return false;
     }
 

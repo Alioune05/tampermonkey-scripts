@@ -1,0 +1,17 @@
+{
+  "name": "tampermonkey-scripts",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Userscripts for YouTube and Riot Games OAuth, plus their lint and test setup",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "lint": "eslint .",
+    "test": "node --test \"test/**/*.test.mjs\""
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.11.0",
+    "globals": "^17.12.0"
+  }
+}
