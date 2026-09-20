@@ -33,6 +33,11 @@
     return location.pathname === '/watch' || location.pathname.startsWith('/shorts/');
   }
 
+  // Bound on characters rather than physical keys so both layouts reach both
+  // directions. YouTube's native Shift+< is unreachable on French AZERTY (Mac
+  // included): `<` sits unshifted there, and holding Shift on that key gives
+  // `>`. Shift+? is the reachable slow-down, hence the help dialog to dismiss
+  // below. Don't fold this back onto < / > alone.
   function speedDirection(e) {
     if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return null;
     if (e.key === '.' || e.key === '>') return 1;
