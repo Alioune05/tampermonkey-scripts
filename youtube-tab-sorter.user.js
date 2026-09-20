@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.3.4
+// @version      1.3.5
 // @description  Track and sort your YouTube videos by duration via a floating panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -569,19 +569,40 @@
     }
   }
 
-  // Forward declaration so registerCurrentVideo can call it before buildUI runs
-  function updateDot() {
+  // A brief add/remove race (stale store write, leftover `ended`) must not
+  // strobe the indicator. Green and gray apply immediately; red waits a beat.
+  const DOT_RED_DELAY = 400;
+  let dotRedTimer = null;
+
+  function paintDot(color, title) {
     const dot = document.getElementById('yts-dot');
     if (!dot) return;
+    dot.style.background = color;
+    dot.title = title;
+  }
+
+  function updateDot() {
     const vid = isVideoPage() ? currentVid() : null;
     if (!vid) {
-      dot.style.background = '#555';
-      dot.title = 'Pas sur une vidéo';
+      clearTimeout(dotRedTimer);
+      dotRedTimer = null;
+      paintDot('#555', 'Pas sur une vidéo');
       return;
     }
-    const inList = !!loadStore()[vid];
-    dot.style.background = inList ? '#4caf50' : '#f44336';
-    dot.title = inList ? 'Vidéo suivie ✓' : 'Pas dans la liste';
+    if (loadStore()[vid]) {
+      clearTimeout(dotRedTimer);
+      dotRedTimer = null;
+      paintDot('#4caf50', 'Vidéo suivie ✓');
+      return;
+    }
+    if (dotRedTimer) return;
+    dotRedTimer = setTimeout(() => {
+      dotRedTimer = null;
+      const still = isVideoPage() ? currentVid() : null;
+      if (still === vid && !loadStore()[vid]) {
+        paintDot('#f44336', 'Pas dans la liste');
+      }
+    }, DOT_RED_DELAY);
   }
 
   function updateTotal() {
@@ -1126,31 +1147,75 @@
   // on navigation, and hover previews on the home page use their own element
   // whose 'ended' must not trigger navigation.
   let endedListenerTarget = null;
+  let autoplayHandledVid = null;
+  let lastPageVid = null;
+
+  function playerVideo() {
+    return document.querySelector('#movie_player video, #shorts-player video');
+  }
+
+  // Ads, source swaps, and a still-loading <video> all fire `ended`. None of
+  // those mean the tracked video finished, and handling them removes it from
+  // the list (red) until registerCurrentVideo puts it back (green).
+  function isRealVideoEnd(video) {
+    if (!video || video !== playerVideo()) return false;
+    if (isAdPlaying()) return false;
+
+    const vid = currentVid();
+    const player = moviePlayer();
+    try {
+      const playingId = player?.getVideoData?.()?.video_id;
+      if (playingId && vid && playingId !== vid) return false;
+      // 0 = ENDED. Any other state means this HTML5 event is leftover.
+      if (typeof player?.getPlayerState === 'function' && player.getPlayerState() !== 0) return false;
+    } catch (_) {}
+
+    const known = vid ? loadStore()[vid]?.duration : null;
+    const mediaSec = (isFinite(video.duration) && video.duration > 0)
+      ? Math.round(video.duration) : null;
+    if (known && mediaSec && looksLikeAdDuration(mediaSec, known)) return false;
+    if (known && video.currentTime < known * 0.9) return false;
+    if (!known) {
+      if (!mediaSec) return false;
+      if (!video.currentTime || video.currentTime < 1) return false;
+      if (video.currentTime < video.duration - 1.5) return false;
+    }
+    return true;
+  }
+
+  function onVideoEnded(e) {
+    if (e?.target && e.target !== endedListenerTarget) return;
+    if (!GM_getValue(AUTOPLAY_KEY, true)) return;
+    if (!isVideoPage()) return;
+    if (!isRealVideoEnd(endedListenerTarget)) return;
+
+    const vid = currentVid();
+    if (!vid || autoplayHandledVid === vid) return;
+    autoplayHandledVid = vid;
+
+    const store = loadStore();
+    const order = GM_getValue(ORDER_KEY, 'asc');
+    const items = sortedItems(store, order);
+    const next = nextItem(items, vid);
+
+    delete store[vid];
+    saveStore(store);
+    updateDot();
+
+    if (next && next.vid !== vid) {
+      goToVideo(next.vid);
+    }
+  }
 
   function attachEndedListener() {
     if (!isVideoPage()) return;
-    const video = document.querySelector('video');
+    const video = playerVideo();
     if (!video || video === endedListenerTarget) return;
+    if (endedListenerTarget) {
+      endedListenerTarget.removeEventListener('ended', onVideoEnded);
+    }
     endedListenerTarget = video;
-
-    video.addEventListener('ended', () => {
-      if (!GM_getValue(AUTOPLAY_KEY, true)) return;
-
-      const vid = currentVid();
-      if (!vid) return;
-
-      const store = loadStore();
-      const order = GM_getValue(ORDER_KEY, 'asc');
-      const items = sortedItems(store, order);
-      const next = nextItem(items, vid); // retour au début si dernière
-
-      delete store[vid];
-      saveStore(store);
-
-      if (next && next.vid !== vid) {
-        goToVideo(next.vid);
-      }
-    });
+    video.addEventListener('ended', onVideoEnded);
   }
 
   // ---------------------------------------------------------------------------
@@ -1171,6 +1236,11 @@
   uiPanel = document.getElementById('yts-panel');
 
   function onPage() {
+    const vid = currentVid();
+    if (vid !== lastPageVid) {
+      autoplayHandledVid = null;
+      lastPageVid = vid;
+    }
     attachUI();
     registerCurrentVideo();
     attachEndedListener();
@@ -1204,6 +1274,7 @@
     // The button stays on every YouTube page, so put it back whenever YouTube
     // wipes the part of the DOM it lives in.
     if (uiBtn && !document.body.contains(uiBtn)) attachUI();
+    attachEndedListener();
     // Also covers the tab that owned the queue being closed mid-sync.
     resumeSync();
   }, 1000);
