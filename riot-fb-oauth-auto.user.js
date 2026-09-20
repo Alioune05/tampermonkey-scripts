@@ -1,17 +1,26 @@
 // ==UserScript==
 // @name         Riot Games Facebook OAuth Auto
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.1.0
+// @version      1.1.1
 // @description  Automatically click through the Riot Games Facebook OAuth page and close on success
 // @icon         https://www.facebook.com/favicon.ico
 // @match        *://www.facebook.com/dialog/oauth*
+// @match        *://www.facebook.com/*/dialog/oauth*
+// @match        *://m.facebook.com/dialog/oauth*
+// @match        *://m.facebook.com/*/dialog/oauth*
+// @match        *://web.facebook.com/dialog/oauth*
+// @match        *://web.facebook.com/*/dialog/oauth*
 // @match        *://www.facebook.com/privacy/consent*
+// @match        *://m.facebook.com/privacy/consent*
+// @match        *://web.facebook.com/privacy/consent*
 // @match        *://www.facebook.com/login*
+// @match        *://m.facebook.com/login*
+// @match        *://web.facebook.com/login*
 // @match        *://authenticate.riotgames.com/*
 // @grant        window.close
 // @grant        GM_setValue
 // @grant        GM_getValue
-// @run-at       document-idle
+// @run-at       document-start
 // @updateURL    https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/riot-fb-oauth-auto.user.js
 // @downloadURL  https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/riot-fb-oauth-auto.user.js
 // @homepageURL  https://github.com/Alioune05/tampermonkey-scripts
@@ -43,16 +52,33 @@
     } catch (_) { return false; }
   }
 
-  // Facebook nests the real request inside ?next= on the login page, so one level
-  // of recursion is needed when a parameter points back at Facebook itself.
+  // Facebook hides the request in more than one wrapper: ?next= on /login, a
+  // path-relative /dialog/oauth, PHP-style params[redirect_uri] on the GDP
+  // consent page, or a JSON blob in ?params=. Two levels covers the chain
+  // GDP → login → dialog without treating an arbitrary query value as a signal.
   function isRiotFlowUrl(href, depth = 0) {
-    let params;
-    try { params = new URL(href).searchParams; } catch (_) { return false; }
-    for (const key of FLOW_PARAMS) {
-      const value = params.get(key);
+    let url;
+    try { url = new URL(href); } catch (_) {
+      try { url = new URL(href, location.href); } catch (_) { return false; }
+    }
+    const values = [];
+    for (const [key, value] of url.searchParams) {
       if (!value) continue;
+      const name = (key.match(/\[([^\]]+)\]$/) || [null, key])[1];
+      if (FLOW_PARAMS.includes(name)) values.push(value);
+      if (value[0] === '{' || value[0] === '[') {
+        try {
+          JSON.parse(value, (k, v) => {
+            if (typeof v === 'string' && FLOW_PARAMS.includes(k)) values.push(v);
+            return v;
+          });
+        } catch (_) {}
+      }
+    }
+    for (const value of values) {
       if (isRiotHost(value)) return true;
-      if (depth < 1 && /^https?:\/\//i.test(value) && isRiotFlowUrl(value, depth + 1)) return true;
+      if (depth < 2 && (/^https?:\/\//i.test(value) || value.startsWith('/')) &&
+          isRiotFlowUrl(value, depth + 1)) return true;
     }
     return false;
   }
@@ -129,7 +155,7 @@
       const observer = new MutationObserver(() => {
         if (settle()) observer.disconnect();
       });
-      observer.observe(document.body, { childList: true, subtree: true });
+      observer.observe(document.documentElement, { childList: true, subtree: true });
 
       const interval = setInterval(() => {
         if (settle()) { observer.disconnect(); clearInterval(interval); }
@@ -163,14 +189,20 @@
     'continua',        // it
   ]);
 
+  // offsetParent is null for display:none and for position:fixed, and Facebook
+  // sticks the Continue control in a fixed footer on the GDP modal.
+  function isShown(el) {
+    if (!el || el.getAttribute('aria-disabled') === 'true' || el.disabled) return false;
+    if (typeof el.checkVisibility === 'function') return el.checkVisibility();
+    return el.getClientRects().length > 0;
+  }
+
   function findConsentButton() {
-    if (!location.pathname.startsWith('/privacy/consent')) return null;
+    const path = location.pathname;
+    if (!path.startsWith('/privacy/consent') && !path.includes('/dialog/oauth')) return null;
     for (const el of document.querySelectorAll('[role="button"], button')) {
       const text = el.textContent.trim().toLowerCase();
-      if (CONSENT_EXACT.has(text) && el.offsetParent !== null &&
-          el.getAttribute('aria-disabled') !== 'true') {
-        return el;
-      }
+      if (CONSENT_EXACT.has(text) && isShown(el)) return el;
     }
     return null;
   }
@@ -179,59 +211,68 @@
   // OAuth dialog / consent page: "Continue as <Name>" button.
   //
   // Facebook renders this with a stable aria-label. Use it first, then fall
-  // back to text-content scanning.
+  // back to text-content scanning. The French stem stops at "qu" so both
+  // "en tant que Jean" and "en tant qu'Alioune" match.
   // ---------------------------------------------------------------------------
   const CONTINUE_PREFIXES = [
-    'continuer en tant que',  // fr
-    'continue as',            // en
-    'weiter als',             // de
-    'continuar como',         // es / pt
-    'continua come',          // it
+    'continuer en tant qu',  // fr (que / qu')
+    'continue as',           // en
+    'weiter als',            // de
+    'continuar como',        // es / pt
+    'continua come',         // it
   ];
 
   function findContinueButton() {
-    // 1. aria-label attribute
     for (const el of document.querySelectorAll('[role="button"],[role="link"],button')) {
       const label = (el.getAttribute('aria-label') || '').trim().toLowerCase();
-      if (CONTINUE_PREFIXES.some(p => label.startsWith(p))) return el;
+      const text = el.textContent.trim().toLowerCase();
+      // aria-label may embed the phrase; textContent of a wrapper includes the
+      // whole dialog, so only a prefix match is trusted there.
+      if ((CONTINUE_PREFIXES.some(p => label.startsWith(p) || label.includes(p)) ||
+           CONTINUE_PREFIXES.some(p => text.startsWith(p))) && isShown(el)) return el;
     }
-    // 2. span text-content fallback
     for (const span of document.querySelectorAll('span')) {
       const text = span.textContent.trim().toLowerCase();
-      if (CONTINUE_PREFIXES.some(p => text.startsWith(p))) {
-        let node = span.parentElement;
-        while (node && node !== document.body) {
-          if (node.tagName === 'BUTTON' ||
-              node.getAttribute('role') === 'button' ||
-              node.tagName === 'A') return node;
-          node = node.parentElement;
+      if (!CONTINUE_PREFIXES.some(p => text.startsWith(p))) continue;
+      let node = span.parentElement;
+      while (node && node !== document.body) {
+        if (node.tagName === 'BUTTON' ||
+            node.getAttribute('role') === 'button' ||
+            node.tagName === 'A') {
+          return isShown(node) ? node : null;
         }
-        return span;
+        node = node.parentElement;
       }
+      return isShown(span) ? span : null;
     }
     return null;
   }
 
   function tryClick() {
     const btn = findConsentButton() || findContinueButton();
-    if (btn && btn.offsetParent !== null && btn.getAttribute('aria-disabled') !== 'true') {
+    if (btn && isShown(btn)) {
       btn.click();
       return true;
     }
     return false;
   }
 
-  if (!tryClick()) {
-    const observer = new MutationObserver(() => {
-      if (tryClick()) { observer.disconnect(); clearInterval(interval); }
-    });
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-disabled'] });
+  // document-start runs before <body> exists, so observe the root and give up
+  // loudly: a silent 10s timeout is how this going quiet went unnoticed.
+  const observer = new MutationObserver(() => {
+    if (tryClick()) { observer.disconnect(); clearInterval(interval); }
+  });
+  const interval = setInterval(() => {
+    if (tryClick()) { observer.disconnect(); clearInterval(interval); }
+  }, 200);
+  observer.observe(document.documentElement, {
+    childList: true, subtree: true, attributes: true, attributeFilter: ['aria-disabled'],
+  });
 
-    const interval = setInterval(() => {
-      if (tryClick()) { observer.disconnect(); clearInterval(interval); }
-    }, 200);
-
-    setTimeout(() => { observer.disconnect(); clearInterval(interval); }, 10_000);
-  }
+  setTimeout(() => {
+    observer.disconnect();
+    clearInterval(interval);
+    standDown('no continue button found');
+  }, 10_000);
 
 })();

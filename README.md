@@ -59,7 +59,8 @@ then close the tab once `authenticate.riotgames.com` confirms the handshake.
 
 These approve an OAuth consent on your behalf, so they only act on a request they
 can verify: the flow parameters (`redirect_uri`, `app_domain`, `continue`, `next`)
-are parsed, and their host has to be `riotgames.com` or a subdomain of it. A URL
+are parsed (including Facebook's `params[redirect_uri]` wrapping), and their host
+has to be `riotgames.com` or a subdomain of it. A URL
 that merely mentions `riotgames` in a path or a lookalike host is refused. The
 provider hides the request on later steps (the privacy interstitial, a password or
 2FA prompt), so having seen a verified request is remembered per tab for ten

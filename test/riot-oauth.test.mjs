@@ -75,6 +75,45 @@ test('the Google consent step is recognised through continue', () => {
   assert.equal(riotFlow(GOOGLE, href), true);
 });
 
+// Facebook's GDP interstitial wraps the original request as params[redirect_uri]
+// (and sometimes as a JSON blob). That is the page with the Continue button, and
+// it is often the first URL the script actually runs on: /dialog/oauth 302s.
+test('Facebook GDP params[redirect_uri] is a Riot flow', () => {
+  const href = 'https://www.facebook.com/privacy/consent/gdp/'
+    + `?params[redirect_uri]=${encodeURIComponent('https://auth.riotgames.com/callback')}`;
+  assert.equal(riotFlow(FACEBOOK, href), true);
+  assert.equal(
+    riotFlow(FACEBOOK, 'https://www.facebook.com/privacy/consent/gdp/?params[app_id]=123'),
+    false,
+    'an app_id alone is not a redirect target',
+  );
+});
+
+test('Facebook GDP JSON params blob is a Riot flow', () => {
+  const href = 'https://www.facebook.com/privacy/consent/gdp/'
+    + `?params=${encodeURIComponent(JSON.stringify({
+      app_id: '123',
+      redirect_uri: 'https://auth.riotgames.com/callback',
+    }))}`;
+  assert.equal(riotFlow(FACEBOOK, href), true);
+});
+
+test('Facebook path-relative next still reaches the Riot redirect', () => {
+  const inner = '/v21.0/dialog/oauth?redirect_uri='
+    + encodeURIComponent('https://auth.riotgames.com/callback');
+  const href = 'https://www.facebook.com/login.php?next=' + encodeURIComponent(inner);
+  assert.equal(riotFlow(FACEBOOK, href), true);
+});
+
+test('Facebook two levels of nesting still count', () => {
+  const dialog = 'https://www.facebook.com/v21.0/dialog/oauth?redirect_uri='
+    + encodeURIComponent('https://auth.riotgames.com/callback');
+  const login = 'https://www.facebook.com/login.php?next=' + encodeURIComponent(dialog);
+  const gdp = 'https://www.facebook.com/privacy/consent/gdp/?next='
+    + encodeURIComponent(login);
+  assert.equal(riotFlow(FACEBOOK, gdp), true);
+});
+
 // --- flow mark -------------------------------------------------------------
 
 function flowMark(file, stored = {}, session = {}) {
