@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.3.5
+// @version      1.4.0
 // @description  Track and sort your YouTube videos by duration via a floating panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -11,6 +11,7 @@
 // @grant        GM_xmlhttpRequest
 // @connect      www.youtube.com
 // @run-at       document-idle
+// @noframes
 // @updateURL    https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-tab-sorter.user.js
 // @downloadURL  https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-tab-sorter.user.js
 // @homepageURL  https://github.com/Alioune05/tampermonkey-scripts
@@ -23,6 +24,11 @@
 
   // Guard against double-injection on SPA navigation
   if (document.getElementById('yts-btn')) return;
+
+  // Most of what follows is heuristics over a DOM we don't control, and every
+  // heuristic fails silently by design. Flip this to see why.
+  const DEBUG = false;
+  const log = (...args) => { if (DEBUG) console.debug('[yts]', ...args); };
 
   // ---------------------------------------------------------------------------
   // Duration extraction
@@ -120,6 +126,7 @@
   const PANEL_KEY    = 'yt_sorter_panel_open';
   const CURSOR_KEY   = 'yt_sorter_cursor';
   const SYNC_KEY     = 'yt_sorter_sync';
+  const PAUSE_KEY    = 'yt_sorter_pause';
 
   function loadStore() {
     try { return JSON.parse(GM_getValue(STORE_KEY, '{}')); } catch (_) { return {}; }
@@ -129,8 +136,28 @@
     GM_setValue(STORE_KEY, JSON.stringify(data));
   }
 
+  // The store is one shared JSON blob, so a snapshot taken before some other
+  // work (sorting, picking the next video) is already stale by the time it is
+  // written back: another tab may have added or removed an entry meanwhile.
+  // Mutations go through here so the read always sits right against the write.
+  // Returns whatever the mutator returns, or the updated store when it returns
+  // nothing, so a caller that needs to read the result back doesn't parse twice.
+  function mutateStore(fn) {
+    const store = loadStore();
+    const result = fn(store);
+    saveStore(store);
+    return result === undefined ? store : result;
+  }
+
+  function currentOrder() {
+    return GM_getValue(ORDER_KEY, 'asc');
+  }
+
+  // The channel is best-effort: YouTube does not always expose it (Shorts, some
+  // layouts). Requiring it would re-fetch a video that is otherwise complete,
+  // then flag it as failed forever once the scrape misses the author too.
   function isIncomplete(v) {
-    return !v || v.duration == null || !v.title || v.title === v.vid || v.title === 'YouTube' || !v.channel;
+    return !v || v.duration == null || !v.title || v.title === v.vid || v.title === 'YouTube';
   }
 
   function sortedItems(store, order) {
@@ -153,16 +180,18 @@
   // ---------------------------------------------------------------------------
 
   // Remember the slot the current video occupies so we can resume from there
-  // even after it disappears from the list.
-  function saveCursor(items, vid) {
+  // even after it disappears from the list. The slot only means something for
+  // the sort order it was recorded in, so that order is part of the record.
+  function saveCursor(items, vid, order) {
     const index = items.findIndex(v => v.vid === vid);
-    if (index !== -1) GM_setValue(CURSOR_KEY, JSON.stringify({ vid, index }));
+    if (index !== -1) GM_setValue(CURSOR_KEY, JSON.stringify({ vid, index, order }));
   }
 
-  function readCursor(vid) {
+  function readCursor(vid, order) {
     try {
       const cursor = JSON.parse(GM_getValue(CURSOR_KEY, 'null'));
-      return cursor && cursor.vid === vid ? cursor.index : null;
+      if (!cursor || cursor.vid !== vid || cursor.order !== order) return null;
+      return cursor.index;
     } catch (_) { return null; }
   }
 
@@ -170,48 +199,64 @@
   // A video absent from the list (already removed, or not registered yet)
   // falls back to its last known slot: without it, navigation would restart
   // at the top of the list.
-  function locate(items, vid) {
+  function locate(items, vid, order) {
     const index = items.findIndex(v => v.vid === vid);
     if (index !== -1) return { index, present: true };
-    const saved = readCursor(vid);
+    const saved = readCursor(vid, order);
     if (saved == null) return { index: -1, present: false };
     return { index: Math.min(saved, items.length), present: false };
   }
 
-  function nextItem(items, vid) {
+  function nextItem(items, vid, order) {
     if (items.length === 0) return null;
-    const { index, present } = locate(items, vid);
+    const { index, present } = locate(items, vid, order);
     if (index === -1) return items[0];
     // When the video is gone from the list, its old slot already holds the
     // one that came after it.
     return items[present ? index + 1 : index] ?? items[0];
   }
 
-  function prevItem(items, vid) {
+  function prevItem(items, vid, order) {
     if (items.length === 0) return null;
-    const { index } = locate(items, vid);
+    const { index } = locate(items, vid, order);
     if (index === -1) return items[items.length - 1];
     return items[index - 1] ?? items[items.length - 1];
   }
 
-  // Parse duration + title + channel out of a (possibly partial) watch page
-  function parseVideoData(html) {
-    try {
-      const unescape = s => s
-        ?.replace(/\\u0026/g, '&').replace(/\\u0027/g, "'")
-        .replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-      const seconds = html.match(/"lengthSeconds":"(\d+)"/)?.[1];
-      return {
-        duration: seconds ? parseInt(seconds, 10) : null,
-        title: unescape(html.match(/"title":"((?:[^"\\]|\\.)*)"/)?.[1]) || null,
-        channel: unescape(html.match(/"author":"((?:[^"\\]|\\.)*)"/)?.[1]) || null,
-      };
-    } catch (_) { return { duration: null, title: null, channel: null }; }
+  // Hand-rolling the unescaping loses every sequence not spelled out, and
+  // titles are full of them (\u00e9, \u003c, emoji surrogate pairs). Let the
+  // JSON parser do it: the captured run is a valid JSON string body.
+  function jsonUnescape(raw) {
+    if (raw == null) return null;
+    try { return JSON.parse(`"${raw}"`) || null; } catch (_) { return null; }
   }
 
-  // Simultaneous refresh requests. YouTube is HTTP/2 so this isn't capped by
-  // the 6-connections-per-host limit, but going much higher risks 429s.
-  const REFRESH_CONCURRENCY = 20;
+  // videoDetails.author sits after shortDescription, which can be thousands of
+  // characters, so the window has to be generous.
+  const DETAILS_WINDOW = 32 * 1024;
+
+  // Parse duration + title + channel out of a (possibly partial) watch page.
+  // Anchored on "videoDetails" because the HTML holds plenty of earlier "title"
+  // and "author" keys (ytcfg, request context) that would win a global match.
+  // Escaped content cannot produce a false positive: inside a JSON string the
+  // key would read \"title\":\", which does not match the pattern.
+  function parseVideoData(html) {
+    const at = html.indexOf('"videoDetails":{');
+    if (at === -1) return { duration: null, title: null, channel: null };
+    const details = html.slice(at, at + DETAILS_WINDOW);
+    const seconds = details.match(/"lengthSeconds":"(\d+)"/)?.[1];
+    return {
+      duration: seconds ? parseInt(seconds, 10) : null,
+      title: jsonUnescape(details.match(/"title":"((?:[^"\\]|\\.)*)"/)?.[1]),
+      channel: jsonUnescape(details.match(/"author":"((?:[^"\\]|\\.)*)"/)?.[1]),
+    };
+  }
+
+  // Simultaneous refresh requests. These are cookie-bearing requests for full
+  // watch pages, so the ceiling is not the transport (YouTube is HTTP/2) but how
+  // much parallel scraping the account can do before YouTube starts answering
+  // with 429s and interstitials.
+  const REFRESH_CONCURRENCY = 6;
 
   // Re-scanning the buffer on every chunk is O(n²) over a download, so only
   // retry the match once this much new text has arrived.
@@ -244,7 +289,7 @@
       };
       handle = GM_xmlhttpRequest({
         method: 'GET',
-        url: `https://www.youtube.com/watch?v=${vid}`,
+        url: `https://www.youtube.com/watch?v=${encodeURIComponent(vid)}`,
         timeout: 20000,
         onreadystatechange: (res) => {
           if (settled || res.readyState !== 3) return;
@@ -258,10 +303,11 @@
         },
         onload: (res) => {
           const data = parseVideoData(res.responseText || '');
+          if (data.duration == null) log('fetch gave no duration', vid, 'status', res.status);
           finish({ ...data, retryable: data.duration == null && res.status !== 200 });
         },
-        onerror:   () => finish(failedData(true)),
-        ontimeout: () => finish(failedData(true)),
+        onerror:   () => { log('fetch error', vid);   finish(failedData(true)); },
+        ontimeout: () => { log('fetch timeout', vid); finish(failedData(true)); },
       });
     });
   }
@@ -297,6 +343,7 @@
   let syncUiFn = null;   // set by buildUI, refreshes the sync button
   let syncState = null;  // this tab's copy of the queue, while it owns it
   let syncRunning = false;
+  let claimingSync = false;
   let syncResults = {};  // fetched data not written to the store yet
   let commitTimer = null;
 
@@ -344,23 +391,23 @@
 
     const results = syncResults;
     syncResults = {};
-    const store = loadStore();
-    for (const [vid, data] of Object.entries(results)) {
-      if (!store[vid]) continue;
-      if (data.duration) store[vid].duration = data.duration;
-      if (data.title)    store[vid].title    = data.title;
-      if (data.channel)  store[vid].channel  = data.channel;
-      if (isIncomplete(store[vid])) store[vid].sync = 'failed';
-      else delete store[vid].sync;
-    }
-    saveStore(store);
+    const store = mutateStore(draft => {
+      for (const [vid, data] of Object.entries(results)) {
+        if (!draft[vid]) continue;
+        if (data.duration) draft[vid].duration = data.duration;
+        if (data.title)    draft[vid].title    = data.title;
+        if (data.channel)  draft[vid].channel  = data.channel;
+        if (isIncomplete(draft[vid])) draft[vid].sync = 'failed';
+        else delete draft[vid].sync;
+      }
+    });
 
     adoptQueuedVideos();
     const settled = new Set(Object.keys(results));
     syncState.pending = syncState.pending.filter(vid => !settled.has(vid) && store[vid]);
     writeSync();
 
-    renderListFn && renderListFn();
+    requestRender();
     updateTotal();
   }
 
@@ -437,21 +484,19 @@
   // refresh, so a 404 does not get retried on every page load.
   let autoSyncTimer = null;
 
+  // Decide first, write only if there is something to tag: this runs after every
+  // navigation, and an unconditional write would wake every other tab's change
+  // listener for nothing.
   function queueIncompleteVideos() {
     const store = loadStore();
-    const vids = [];
-    let tagged = false;
-    for (const vid of Object.keys(store)) {
-      const v = store[vid];
-      if (!isIncomplete(v) || v.sync === 'failed') continue;
-      if (v.sync !== 'pending') {
-        v.sync = 'pending';
-        tagged = true;
-      }
-      vids.push(vid);
-    }
-    if (tagged) saveStore(store);
-    if (vids.length) startSync(vids);
+    const vids = Object.keys(store)
+      .filter(vid => isIncomplete(store[vid]) && store[vid].sync !== 'failed');
+    if (vids.length === 0) return;
+
+    mutateStore(draft => {
+      for (const vid of vids) if (draft[vid]) draft[vid].sync = 'pending';
+    });
+    startSync(vids);
   }
 
   function scheduleAutoSync() {
@@ -460,12 +505,31 @@
   }
 
   // Take over a queue whose owner went away: page reloaded, or tab closed.
-  function resumeSync() {
-    if (syncRunning) return;
+  //
+  // GM storage has no compare-and-swap, so claiming is done in two steps: write
+  // our id, wait, then check it survived. Two tabs that find the same abandoned
+  // queue on the same tick both write, but only the last writer still reads its
+  // own id back, so the other one backs off instead of fetching the whole queue
+  // a second time.
+  const CLAIM_CONFIRM_DELAY = 150;
+
+  async function resumeSync() {
+    if (syncRunning || claimingSync) return;
     const stored = loadSync();
     if (!stored || stored.pending.length === 0) return;
     if (stored.owner && stored.owner !== TAB_ID && Date.now() - (stored.beat || 0) < SYNC_STALE) return;
-    syncState = stored;
+
+    claimingSync = true;
+    try {
+      syncState = stored;
+      syncState.owner = TAB_ID;
+      syncState.beat = Date.now();
+      writeSync();
+      await sleep(CLAIM_CONFIRM_DELAY + Math.random() * 150);
+      if (loadSync()?.owner !== TAB_ID) { log('lost the sync claim'); return; }
+    } finally {
+      claimingSync = false;
+    }
     runSync();
   }
 
@@ -483,30 +547,42 @@
     return player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'));
   }
 
-  function waitForAdToEnd(callback) {
-    const player = moviePlayer();
-    if (!player || !isAdPlaying()) { callback(); return; }
-    const observer = new MutationObserver(() => {
-      if (!player.classList.contains('ad-showing') && !player.classList.contains('ad-interrupting')) {
-        observer.disconnect();
-        callback();
-      }
-    });
-    observer.observe(player, { attributes: true, attributeFilter: ['class'] });
-  }
-
   // A pre-roll ad must not delay registration, so the video is stored right
   // away from metadata and re-read once the ad is over, in case the player
   // had not exposed its metadata yet.
+  //
+  // The wait is always torn down, by the observer, by the timeout, or by the
+  // next navigation: an ad whose end is never observed (the user leaves during
+  // the pre-roll) used to leave the flag stuck and no later video on that page
+  // was ever re-registered after its ad.
+  const AD_WAIT_TIMEOUT = 5 * 60 * 1000;
+
   let waitingForAd = false;
+  let adObserver = null;
+  let adWaitTimer = null;
+
+  function stopAdWait() {
+    adObserver?.disconnect();
+    adObserver = null;
+    clearTimeout(adWaitTimer);
+    adWaitTimer = null;
+    waitingForAd = false;
+  }
+
+  function waitForAdToEnd(callback) {
+    const player = moviePlayer();
+    stopAdWait();
+    if (!player || !isAdPlaying()) { callback(); return; }
+    waitingForAd = true;
+    const done = () => { stopAdWait(); callback(); };
+    adObserver = new MutationObserver(() => { if (!isAdPlaying()) done(); });
+    adObserver.observe(player, { attributes: true, attributeFilter: ['class'] });
+    adWaitTimer = setTimeout(() => { log('ad wait timed out'); done(); }, AD_WAIT_TIMEOUT);
+  }
 
   function registerAfterAd() {
     if (waitingForAd || !isAdPlaying()) return;
-    waitingForAd = true;
-    waitForAdToEnd(() => {
-      waitingForAd = false;
-      registerCurrentVideo(0);
-    });
+    waitForAdToEnd(() => registerCurrentVideo(0));
   }
 
   // Each fresh call supersedes the retry chain of the previous one, so several
@@ -532,36 +608,37 @@
 
     const titleIsGeneric = !title || title === vid || title === 'YouTube';
 
-    const store = loadStore();
-    // Preserve isShort=true if already set — YouTube redirects /shorts/id to /watch?v=id
-    const isShort = location.pathname.startsWith('/shorts/') || !!store[vid]?.isShort;
-    // The player may not expose the duration yet: keep the known one rather
-    // than nulling it, which would send the video to the end of the list.
-    // Also keep a previously stored real duration over a leftover ad.
-    const knownDuration = mergeDuration(duration, store[vid]?.duration);
-    // Don't overwrite a good title with a generic one
-    const prevSync = store[vid]?.sync;
-    if (!titleIsGeneric || !store[vid]?.title || store[vid].title === vid) {
-      store[vid] = { vid, title, channel, duration: knownDuration, isShort, ts: Date.now() };
-      if (prevSync) store[vid].sync = prevSync;
-    } else {
-      store[vid].duration = knownDuration;
-      store[vid].isShort = isShort;
-      if (channel) store[vid].channel = channel;
-    }
-
-    if (isIncomplete(store[vid])) {
-      if (store[vid].sync !== 'failed') {
-        const already = store[vid].sync === 'pending';
-        store[vid].sync = 'pending';
-        if (!already) scheduleAutoSync();
+    const store = mutateStore(draft => {
+      // Preserve isShort=true if already set — YouTube redirects /shorts/id to /watch?v=id
+      const isShort = location.pathname.startsWith('/shorts/') || !!draft[vid]?.isShort;
+      // The player may not expose the duration yet: keep the known one rather
+      // than nulling it, which would send the video to the end of the list.
+      // Also keep a previously stored real duration over a leftover ad.
+      const knownDuration = mergeDuration(duration, draft[vid]?.duration);
+      // Don't overwrite a good title with a generic one
+      const prevSync = draft[vid]?.sync;
+      if (!titleIsGeneric || !draft[vid]?.title || draft[vid].title === vid) {
+        draft[vid] = { vid, title, channel, duration: knownDuration, isShort };
+        if (prevSync) draft[vid].sync = prevSync;
+      } else {
+        draft[vid].duration = knownDuration;
+        draft[vid].isShort = isShort;
+        if (channel) draft[vid].channel = channel;
       }
-    } else if (store[vid].sync) {
-      delete store[vid].sync;
-    }
-    saveStore(store);
 
-    saveCursor(sortedItems(store, GM_getValue(ORDER_KEY, 'asc')), vid);
+      if (isIncomplete(draft[vid])) {
+        if (draft[vid].sync !== 'failed') {
+          const already = draft[vid].sync === 'pending';
+          draft[vid].sync = 'pending';
+          if (!already) scheduleAutoSync();
+        }
+      } else if (draft[vid].sync) {
+        delete draft[vid].sync;
+      }
+    });
+
+    const order = currentOrder();
+    saveCursor(sortedItems(store, order), vid, order);
     updateDot();
 
     if ((duration == null || titleIsGeneric || isAdPlaying()) && attempt < 15) {
@@ -605,7 +682,43 @@
     }, DOT_RED_DELAY);
   }
 
+  // ---------------------------------------------------------------------------
+  // Panel visibility
+  // ---------------------------------------------------------------------------
+  // Mirrored in memory: the Escape handler runs on every keystroke on YouTube,
+  // including every character typed in the search box, and reading GM storage
+  // there costs a synchronous round-trip for nothing.
+  let panelOpen = false;
+
+  function applyPanelVisibility() {
+    const panel = document.getElementById('yts-panel');
+    const btn = document.getElementById('yts-btn');
+    if (panel) panel.style.display = panelOpen ? 'block' : 'none';
+    if (btn) btn.style.display = panelOpen ? 'none' : 'flex';
+  }
+
+  function setPanelOpen(open) {
+    panelOpen = open;
+    GM_setValue(PANEL_KEY, open);
+    applyPanelVisibility();
+  }
+
+  // Re-rendering rebuilds the whole list, and the triggers come in bursts: a
+  // sync commits every 400ms, and every tab gets the change event. Coalesce to
+  // one rebuild per frame, and skip it entirely while the panel is hidden.
+  let renderQueued = false;
+
+  function requestRender() {
+    if (!panelOpen || renderQueued || !renderListFn) return;
+    renderQueued = true;
+    requestAnimationFrame(() => {
+      renderQueued = false;
+      renderListFn();
+    });
+  }
+
   function updateTotal() {
+    if (!panelOpen) return;
     const el = document.getElementById('yts-total');
     if (!el) return;
     const items = Object.values(loadStore());
@@ -644,14 +757,6 @@
 
     closeBtn: `all:unset; cursor:pointer; color:#888; font-size:18px; line-height:1; padding:2px;`,
 
-    controls: `display:flex; gap:8px; padding:10px 14px;`,
-
-    sortBtnBase: `all:unset; box-sizing:border-box; flex:1; padding:8px 0; text-align:center;
-                  border-radius:6px; font-size:12px; font-weight:600; cursor:pointer;`,
-
-    clearBtn: `all:unset; box-sizing:border-box; padding:8px 10px; border-radius:6px;
-               background:#1a1a1a; color:#888; font-size:13px; cursor:pointer;`,
-
     list: `max-height:340px; overflow-y:auto; border-top:1px solid #272727;`,
 
     item: `display:flex; align-items:center; gap:10px; padding:8px 14px;
@@ -672,10 +777,6 @@
 
     empty: `padding:16px; text-align:center; color:#555; font-size:12px; line-height:1.5;`,
   };
-
-  function escapeHtml(str) {
-    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
 
   // ---------------------------------------------------------------------------
   // Inject keyframe animation (textContent = safe, no Trusted Types issue)
@@ -810,12 +911,18 @@
     btnUpdate.title = 'Mettre à jour le script';
     btnUpdate.appendChild(makeSvgIcon('M5 20h14v-2H5v2zm7-18L5.33 9h4.84v4h3.66V9h4.84z'));
 
-    let autoplayEnabled = GM_getValue(AUTOPLAY_KEY, true);
     const btnAutoplay = document.createElement('button');
-    btnAutoplay.setAttribute('style', iconBtnStyle(autoplayEnabled));
-    btnAutoplay.title = autoplayEnabled ? 'Autoplay activé' : 'Autoplay désactivé';
     // Skip-next icon
     btnAutoplay.appendChild(makeSvgIcon('M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z'));
+
+    // Read live rather than cached in a local: the setting is shared, and a
+    // stale copy made the icon claim the opposite of what autoplay would do.
+    function paintAutoplay() {
+      const on = GM_getValue(AUTOPLAY_KEY, true);
+      btnAutoplay.setAttribute('style', iconBtnStyle(on));
+      btnAutoplay.title = on ? 'Autoplay activé' : 'Autoplay désactivé';
+    }
+    paintAutoplay();
 
     controls.appendChild(btnSort);
 
@@ -832,9 +939,6 @@
     controls.appendChild(btnRefresh);
     controls.appendChild(btnClear);
     controls.appendChild(btnUpdate);
-
-    // Keep pauseRow as empty placeholder (referenced in assembly below)
-    const pauseRow = document.createElement('div');
 
     // Search bar
     const searchRow = document.createElement('div');
@@ -861,7 +965,7 @@
     document.body.appendChild(panel);
 
     // ── State & events ────────────────────────────────────────────────────────
-    let order = GM_getValue(ORDER_KEY, 'asc');
+    let order = currentOrder();
     let searchQuery = '';
 
     searchInput.addEventListener('input', () => {
@@ -875,6 +979,7 @@
     }
 
     function renderList(scrollToCurrent = false) {
+      if (!panelOpen) return;
       const store = loadStore();
       const vid = currentVid();
       const syncing = new Set(loadSync()?.pending || []);
@@ -884,6 +989,9 @@
         (v.channel || '').toLowerCase().includes(searchQuery)
       );
 
+      // Rebuilding the list resets the scroll, which throws the reader back to
+      // the top every time a sync commits. Only an explicit jump moves it.
+      const keptScroll = listEl.scrollTop;
       listEl.textContent = '';
       updateTotal();
       let currentItemEl = null;
@@ -899,15 +1007,17 @@
       for (const v of items) {
         const isCurrent = v.vid === vid;
         const a = document.createElement('a');
-        a.href = `https://www.youtube.com/watch?v=${v.vid}`;
+        a.href = `https://www.youtube.com/watch?v=${encodeURIComponent(v.vid)}`;
         a.setAttribute('style', isCurrent ? S.itemCurrent : S.item);
         a.addEventListener('mouseover', () => { a.style.background = '#1e1e1e'; });
         a.addEventListener('mouseout',  () => { a.style.background = isCurrent ? '#1e1e1e' : ''; });
 
         const img = document.createElement('img');
-        img.src = `https://i.ytimg.com/vi/${v.vid}/default.jpg`;
+        img.src = `https://i.ytimg.com/vi/${encodeURIComponent(v.vid)}/default.jpg`;
         img.setAttribute('style', S.thumb);
         img.alt = '';
+        // A long list would otherwise fire one request per row on open.
+        img.loading = 'lazy';
 
         const info = document.createElement('div');
         info.setAttribute('style', S.info);
@@ -936,9 +1046,7 @@
         delBtn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
-          const store = loadStore();
-          delete store[v.vid];
-          saveStore(store);
+          mutateStore(draft => { delete draft[v.vid]; });
           renderList();
         });
 
@@ -961,20 +1069,18 @@
         requestAnimationFrame(() => {
           listEl.scrollTop = currentItemEl.offsetTop - listEl.offsetTop;
         });
+      } else {
+        listEl.scrollTop = keptScroll;
       }
     }
 
     btn.addEventListener('click', () => {
-      GM_setValue(PANEL_KEY, true);
-      panel.style.display = 'block';
-      btn.style.display   = 'none';
+      setPanelOpen(true);
       renderList(true);
     });
 
     closeBtn.addEventListener('click', () => {
-      GM_setValue(PANEL_KEY, false);
-      panel.style.display = 'none';
-      btn.style.display   = 'flex';
+      setPanelOpen(false);
     });
 
     btnSort.addEventListener('click', () => {
@@ -984,7 +1090,11 @@
       renderList();
     });
 
+    // A hand-curated list is not something to drop on a stray click.
     btnClear.addEventListener('click', () => {
+      const count = Object.keys(loadStore()).length;
+      if (count === 0) return;
+      if (!confirm(`Retirer les ${count} vidéos de la liste ?`)) return;
       saveStore({});
       renderList();
     });
@@ -992,34 +1102,30 @@
     btnPrev.addEventListener('click', () => {
       const vid = currentVid();
       if (!vid) return;
-      const store = loadStore();
-      const items = sortedItems(store, GM_getValue(ORDER_KEY, 'asc'));
-      const prev = prevItem(items, vid);
+      const order = currentOrder();
+      const prev = prevItem(sortedItems(loadStore(), order), vid, order);
       if (prev && prev.vid !== vid) goToVideo(prev.vid);
     });
 
     btnSkipRemove.addEventListener('click', () => {
       const vid = currentVid();
       if (!vid) return;
-      const store = loadStore();
-      const items = sortedItems(store, GM_getValue(ORDER_KEY, 'asc'));
-      const next = nextItem(items, vid);
-      delete store[vid];
-      saveStore(store);
+      const order = currentOrder();
+      const next = nextItem(sortedItems(loadStore(), order), vid, order);
+      mutateStore(draft => { delete draft[vid]; });
       if (next && next.vid !== vid) goToVideo(next.vid);
     });
 
     btnSkipKeep.addEventListener('click', () => {
       const vid = currentVid();
       if (!vid) return;
-      const store = loadStore();
-      const items = sortedItems(store, GM_getValue(ORDER_KEY, 'asc'));
-      const next = nextItem(items, vid);
+      const order = currentOrder();
+      const next = nextItem(sortedItems(loadStore(), order), vid, order);
       if (next && next.vid !== vid) goToVideo(next.vid);
     });
 
     btnPause.addEventListener('click', () => {
-      GM_setValue('yt_sorter_pause', Date.now());
+      GM_setValue(PAUSE_KEY, Date.now());
       document.querySelector('video')?.pause();
     });
 
@@ -1043,13 +1149,14 @@
     }
 
     btnRefresh.addEventListener('click', (e) => {
-      const store = loadStore();
       const force = e.shiftKey;
+      const store = loadStore();
       const vids = Object.keys(store).filter(vid => force || isIncomplete(store[vid]));
-
       if (vids.length === 0) { renderList(); return; }
-      for (const id of vids) store[id].sync = 'pending';
-      saveStore(store);
+
+      mutateStore(draft => {
+        for (const vid of vids) if (draft[vid]) draft[vid].sync = 'pending';
+      });
       startSync(vids);
     });
 
@@ -1058,19 +1165,17 @@
     });
 
     btnAutoplay.addEventListener('click', () => {
-      autoplayEnabled = !autoplayEnabled;
-      GM_setValue(AUTOPLAY_KEY, autoplayEnabled);
-      btnAutoplay.setAttribute('style', iconBtnStyle(autoplayEnabled));
-      btnAutoplay.title = autoplayEnabled ? 'Autoplay activé' : 'Autoplay désactivé';
+      GM_setValue(AUTOPLAY_KEY, !GM_getValue(AUTOPLAY_KEY, true));
+      paintAutoplay();
     });
+
+    GM_addValueChangeListener(AUTOPLAY_KEY, paintAutoplay);
 
     // Escape key closes the panel.
     // In fullscreen the browser exits fullscreen first — re-enter it so only the panel closes.
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && GM_getValue(PANEL_KEY, false)) {
-        GM_setValue(PANEL_KEY, false);
-        panel.style.display = 'none';
-        btn.style.display = 'flex';
+      if (e.key === 'Escape' && panelOpen) {
+        setPanelOpen(false);
         if (document.fullscreenElement) {
           document.addEventListener('fullscreenchange', function reenter() {
             document.removeEventListener('fullscreenchange', reenter);
@@ -1082,22 +1187,20 @@
       }
     }, true);
 
-    // Restore panel state from previous navigation
-    if (GM_getValue(PANEL_KEY, false)) {
-      panel.style.display = 'block';
-      btn.style.display   = 'none';
-      renderList(true);
-    }
-
     renderListFn = renderList;
     syncUiFn = updateRefreshUi;
     updateRefreshUi();
+
+    // Restore panel state from the previous navigation
+    panelOpen = GM_getValue(PANEL_KEY, false);
+    applyPanelVisibility();
+    renderList(true);
   }
 
   // ---------------------------------------------------------------------------
   // Listen for pause signal from any tab
   // ---------------------------------------------------------------------------
-  GM_addValueChangeListener('yt_sorter_pause', () => {
+  GM_addValueChangeListener(PAUSE_KEY, () => {
     document.querySelector('video')?.pause();
   });
 
@@ -1106,7 +1209,7 @@
   // ---------------------------------------------------------------------------
   GM_addValueChangeListener(STORE_KEY, (key, oldValue, newValue, remote) => {
     if (!remote) return;
-    renderListFn && renderListFn();
+    requestRender();
     updateTotal();
     updateDot();
   });
@@ -1126,7 +1229,7 @@
   const SPA_NAV_TIMEOUT = 900;
 
   function goToVideo(vid) {
-    const url = `/watch?v=${vid}`;
+    const url = `/watch?v=${encodeURIComponent(vid)}`;
     const app = document.querySelector('ytd-app');
     if (!app) { location.href = url; return; }
     const from = location.href;
@@ -1157,28 +1260,37 @@
   // Ads, source swaps, and a still-loading <video> all fire `ended`. None of
   // those mean the tracked video finished, and handling them removes it from
   // the list (red) until registerCurrentVideo puts it back (green).
+  // Every rejection is named: when autoplay refuses to advance, this is the only
+  // way to find out which of these guards said no.
   function isRealVideoEnd(video) {
-    if (!video || video !== playerVideo()) return false;
-    if (isAdPlaying()) return false;
+    const reject = (why) => { log('ended ignored:', why); return false; };
+
+    if (!video || video !== playerVideo()) return reject('not the player element');
+    if (isAdPlaying()) return reject('ad playing');
 
     const vid = currentVid();
     const player = moviePlayer();
     try {
       const playingId = player?.getVideoData?.()?.video_id;
-      if (playingId && vid && playingId !== vid) return false;
+      if (playingId && vid && playingId !== vid) return reject(`player holds ${playingId}, page is ${vid}`);
       // 0 = ENDED. Any other state means this HTML5 event is leftover.
-      if (typeof player?.getPlayerState === 'function' && player.getPlayerState() !== 0) return false;
+      const state = typeof player?.getPlayerState === 'function' ? player.getPlayerState() : 0;
+      if (state !== 0) return reject(`player state ${state}`);
     } catch (_) {}
 
     const known = vid ? loadStore()[vid]?.duration : null;
     const mediaSec = (isFinite(video.duration) && video.duration > 0)
       ? Math.round(video.duration) : null;
-    if (known && mediaSec && looksLikeAdDuration(mediaSec, known)) return false;
-    if (known && video.currentTime < known * 0.9) return false;
+    if (known && mediaSec && looksLikeAdDuration(mediaSec, known)) {
+      return reject(`media length ${mediaSec}s looks like an ad next to ${known}s`);
+    }
+    if (known && video.currentTime < known * 0.9) {
+      return reject(`stopped at ${Math.round(video.currentTime)}s of ${known}s`);
+    }
     if (!known) {
-      if (!mediaSec) return false;
-      if (!video.currentTime || video.currentTime < 1) return false;
-      if (video.currentTime < video.duration - 1.5) return false;
+      if (!mediaSec) return reject('no duration anywhere');
+      if (!video.currentTime || video.currentTime < 1) return reject('barely started');
+      if (video.currentTime < video.duration - 1.5) return reject('not near the end');
     }
     return true;
   }
@@ -1193,13 +1305,10 @@
     if (!vid || autoplayHandledVid === vid) return;
     autoplayHandledVid = vid;
 
-    const store = loadStore();
-    const order = GM_getValue(ORDER_KEY, 'asc');
-    const items = sortedItems(store, order);
-    const next = nextItem(items, vid);
+    const order = currentOrder();
+    const next = nextItem(sortedItems(loadStore(), order), vid, order);
 
-    delete store[vid];
-    saveStore(store);
+    mutateStore(draft => { delete draft[vid]; });
     updateDot();
 
     if (next && next.vid !== vid) {
@@ -1226,9 +1335,7 @@
   function attachUI() {
     if (uiBtn && !document.body.contains(uiBtn)) document.body.appendChild(uiBtn);
     if (uiPanel && !document.body.contains(uiPanel)) document.body.appendChild(uiPanel);
-    const open = GM_getValue(PANEL_KEY, false);
-    if (uiPanel) uiPanel.style.display = open ? 'block' : 'none';
-    if (uiBtn) uiBtn.style.display = open ? 'none' : 'flex';
+    applyPanelVisibility();
   }
 
   buildUI();
@@ -1240,6 +1347,8 @@
     if (vid !== lastPageVid) {
       autoplayHandledVid = null;
       lastPageVid = vid;
+      // The previous page's ad may never be seen ending now that we left it.
+      stopAdWait();
     }
     attachUI();
     registerCurrentVideo();
@@ -1250,9 +1359,7 @@
     setTimeout(() => {
       updateDot();
       // Re-render and scroll to current video if panel is open
-      if (GM_getValue(PANEL_KEY, false)) {
-        renderListFn && renderListFn(true);
-      }
+      if (panelOpen) renderListFn && renderListFn(true);
     }, 500);
   }
 
@@ -1294,13 +1401,10 @@
   function skipFromShortcut(removeCurrent, direction) {
     const vid = currentVid();
     if (!vid) return;
-    const store = loadStore();
-    const items = sortedItems(store, GM_getValue(ORDER_KEY, 'asc'));
-    const target = direction === 'prev' ? prevItem(items, vid) : nextItem(items, vid);
-    if (removeCurrent) {
-      delete store[vid];
-      saveStore(store);
-    }
+    const order = currentOrder();
+    const items = sortedItems(loadStore(), order);
+    const target = direction === 'prev' ? prevItem(items, vid, order) : nextItem(items, vid, order);
+    if (removeCurrent) mutateStore(draft => { delete draft[vid]; });
     if (target && target.vid !== vid) goToVideo(target.vid);
   }
 
