@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.3.3
+// @version      1.3.4
 // @description  Track and sort your YouTube videos by duration via a floating panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -127,6 +127,10 @@
 
   function saveStore(data) {
     GM_setValue(STORE_KEY, JSON.stringify(data));
+  }
+
+  function isIncomplete(v) {
+    return !v || v.duration == null || !v.title || v.title === v.vid || v.title === 'YouTube' || !v.channel;
   }
 
   function sortedItems(store, order) {
@@ -346,6 +350,8 @@
       if (data.duration) store[vid].duration = data.duration;
       if (data.title)    store[vid].title    = data.title;
       if (data.channel)  store[vid].channel  = data.channel;
+      if (isIncomplete(store[vid])) store[vid].sync = 'failed';
+      else delete store[vid].sync;
     }
     saveStore(store);
 
@@ -424,6 +430,33 @@
     writeSync();
 
     resumeSync();
+  }
+
+  // Videos added without duration/title/channel are tagged `pending` and
+  // fetched automatically. Failed ones stay tagged `failed` until a manual
+  // refresh, so a 404 does not get retried on every page load.
+  let autoSyncTimer = null;
+
+  function queueIncompleteVideos() {
+    const store = loadStore();
+    const vids = [];
+    let tagged = false;
+    for (const vid of Object.keys(store)) {
+      const v = store[vid];
+      if (!isIncomplete(v) || v.sync === 'failed') continue;
+      if (v.sync !== 'pending') {
+        v.sync = 'pending';
+        tagged = true;
+      }
+      vids.push(vid);
+    }
+    if (tagged) saveStore(store);
+    if (vids.length) startSync(vids);
+  }
+
+  function scheduleAutoSync() {
+    clearTimeout(autoSyncTimer);
+    autoSyncTimer = setTimeout(queueIncompleteVideos, 1000);
   }
 
   // Take over a queue whose owner went away: page reloaded, or tab closed.
@@ -507,15 +540,26 @@
     // Also keep a previously stored real duration over a leftover ad.
     const knownDuration = mergeDuration(duration, store[vid]?.duration);
     // Don't overwrite a good title with a generic one
+    const prevSync = store[vid]?.sync;
     if (!titleIsGeneric || !store[vid]?.title || store[vid].title === vid) {
       store[vid] = { vid, title, channel, duration: knownDuration, isShort, ts: Date.now() };
-      saveStore(store);
+      if (prevSync) store[vid].sync = prevSync;
     } else {
       store[vid].duration = knownDuration;
       store[vid].isShort = isShort;
       if (channel) store[vid].channel = channel;
-      saveStore(store);
     }
+
+    if (isIncomplete(store[vid])) {
+      if (store[vid].sync !== 'failed') {
+        const already = store[vid].sync === 'pending';
+        store[vid].sync = 'pending';
+        if (!already) scheduleAutoSync();
+      }
+    } else if (store[vid].sync) {
+      delete store[vid].sync;
+    }
+    saveStore(store);
 
     saveCursor(sortedItems(store, GM_getValue(ORDER_KEY, 'asc')), vid);
     updateDot();
@@ -812,6 +856,7 @@
     function renderList(scrollToCurrent = false) {
       const store = loadStore();
       const vid = currentVid();
+      const syncing = new Set(loadSync()?.pending || []);
       const items = sortedItems(store, order).filter(v =>
         !searchQuery ||
         v.title.toLowerCase().includes(searchQuery) ||
@@ -852,7 +897,13 @@
 
         const durEl = document.createElement('div');
         durEl.setAttribute('style', v.duration == null ? S.durationUnknown : S.duration);
-        durEl.textContent = formatDuration(v.duration);
+        if (syncing.has(v.vid) || v.sync === 'pending') {
+          durEl.textContent = `${formatDuration(v.duration)} · sync`;
+        } else if (v.sync === 'failed') {
+          durEl.textContent = `${formatDuration(v.duration)} · échec`;
+        } else {
+          durEl.textContent = formatDuration(v.duration);
+        }
 
         const delBtn = document.createElement('button');
         delBtn.setAttribute('style', `all:unset; box-sizing:border-box; flex-shrink:0; padding:4px 7px;
@@ -973,13 +1024,11 @@
     btnRefresh.addEventListener('click', (e) => {
       const store = loadStore();
       const force = e.shiftKey;
-      const vids = Object.keys(store).filter(vid => {
-        if (force) return true;
-        const v = store[vid];
-        return v.duration == null || !v.title || v.title === vid || !v.channel;
-      });
+      const vids = Object.keys(store).filter(vid => force || isIncomplete(store[vid]));
 
       if (vids.length === 0) { renderList(); return; }
+      for (const id of vids) store[id].sync = 'pending';
+      saveStore(store);
       startSync(vids);
     });
 
@@ -1126,6 +1175,7 @@
     registerCurrentVideo();
     attachEndedListener();
     resumeSync();
+    scheduleAutoSync();
     // Slight delay to let registerCurrentVideo save first
     setTimeout(() => {
       updateDot();
