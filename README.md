@@ -46,7 +46,9 @@ A video is dropped from the list once fewer than five seconds are left to play,
 and is not tracked again if you open it later: the last seconds are the outro, and
 waiting for the end event misses every video left during the credits. The ids of
 the videos watched that way are kept aside (the last 500), and "Vider la liste"
-forgets them, which is how a video gets tracked a second time.
+forgets them, which is how a video gets tracked a second time. With autoplay on,
+the next video starts half a second before the end, so the post-roll ad YouTube
+plays once a video is over never gets a chance to show.
 
 Moving on to the next video does not rely on the media element's `ended` event
 alone: seeking to the last frame with the arrow keys often does not fire it, and a

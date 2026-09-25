@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.6.0
+// @version      1.7.0
 // @description  Track and sort your YouTube videos by duration via a floating panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -1379,27 +1379,63 @@
     return !(known && looksLikeAdDuration(Math.round(mediaDuration), known));
   }
 
+  // Moving on this much before `ended` is what skips the post-roll ad, which
+  // YouTube starts once the video is over.
+  const SKIP_LEAD_SECONDS = 0.5;
+
+  // The id of the video `video` is playing to its end, or null when the clock
+  // may describe something else (an ad, the previous video, a hover preview).
+  function endingVideoId(video) {
+    if (!isVideoPage() || isAdPlaying()) return null;
+    const vid = currentVid();
+    if (!vid || video !== playerVideo()) return null;
+    // The element survives an SPA navigation, so it can still be finishing the
+    // previous video while the URL already names the next one.
+    const playingId = playingVideoId();
+    if (playingId && playingId !== vid) return null;
+    const known = loadStore()[vid]?.duration ?? null;
+    return clockDescribesVideo(video.duration, known) ? vid : null;
+  }
+
+  // `timeupdate` only comes every quarter second or so (half a second of video
+  // at 2x), too coarse to land under a second from the end, so the jump is timed
+  // from the clock instead. Re-armed on every tick, which follows seeks and
+  // speed changes.
+  let skipTimer = null;
+
+  function cancelSkip() {
+    clearTimeout(skipTimer);
+    skipTimer = null;
+  }
+
+  function scheduleSkip(video, vid) {
+    cancelSkip();
+    const remaining = video.duration - video.currentTime - SKIP_LEAD_SECONDS;
+    const skip = () => {
+      skipTimer = null;
+      if (!video.paused && endingVideoId(video) === vid) finishVideo(vid);
+    };
+    // A background tab clamps timers to a second or more, so a tick already
+    // inside the lead cannot wait for one.
+    if (remaining <= 0) { skip(); return; }
+    skipTimer = setTimeout(skip, remaining / (video.playbackRate || 1) * 1000);
+  }
+
   function onVideoTimeUpdate(e) {
     const video = listenedVideo;
     if (!video || (e?.target && e.target !== video)) return;
     // This fires about four times a second, so nothing above is read before the
     // clock says we are in the last seconds (NaN while loading fails the test).
-    if (!(video.duration - video.currentTime <= NEAR_END_SECONDS)) return;
-    if (!isVideoPage() || isAdPlaying()) return;
+    if (!(video.duration - video.currentTime <= NEAR_END_SECONDS)) { cancelSkip(); return; }
 
-    const vid = currentVid();
-    if (!vid || retiredVid === vid) return;
-    if (video !== playerVideo()) return;
-    // The element survives an SPA navigation, so it can still be finishing the
-    // previous video while the URL already names the next one.
-    const playingId = playingVideoId();
-    if (playingId && playingId !== vid) return;
-
-    const known = loadStore()[vid]?.duration ?? null;
-    if (!clockDescribesVideo(video.duration, known)) return;
-
-    retiredVid = vid;
-    retireVideo(vid);
+    const vid = endingVideoId(video);
+    if (!vid) return;
+    if (retiredVid !== vid) {
+      retiredVid = vid;
+      retireVideo(vid);
+    }
+    // Shorts have no post-roll, and loop instead of ending.
+    if (location.pathname === '/watch' && GM_getValue(AUTOPLAY_KEY, true)) scheduleSkip(video, vid);
   }
 
   // Ads, source swaps, and a still-loading <video> all fire `ended`. None of
@@ -1558,6 +1594,7 @@
       endHandledVid = null;
       retiredVid = null;
       lastPageVid = vid;
+      cancelSkip();
       // The previous page's ad may never be seen ending now that we left it.
       stopAdWait();
     }
