@@ -124,6 +124,61 @@ test('jsonUnescape swallows a malformed capture', () => {
   assert.equal(scrape.jsonUnescape(''), null);
 });
 
+// --- retiring a video near its end ----------------------------------------
+
+const nearEnd = load(FILE, ['looksLikeAdDuration', 'NEAR_END_SECONDS', 'clockDescribesVideo']);
+
+test('the threshold leaves the last five seconds to the outro', () => {
+  assert.equal(nearEnd.NEAR_END_SECONDS, 5);
+});
+
+test('an ad clock cannot retire the video it interrupts', () => {
+  assert.equal(nearEnd.clockDescribesVideo(600, 600), true);
+  assert.equal(nearEnd.clockDescribesVideo(600, null), true, 'unknown length still counts');
+  assert.equal(nearEnd.clockDescribesVideo(15, 600), false, 'pre-roll next to a long video');
+  assert.equal(nearEnd.clockDescribesVideo(20, 30), true, 'a genuinely short video');
+  // Still loading, or a live stream.
+  assert.equal(nearEnd.clockDescribesVideo(NaN, 600), false);
+  assert.equal(nearEnd.clockDescribesVideo(Infinity, 600), false);
+  assert.equal(nearEnd.clockDescribesVideo(0, 600), false);
+});
+
+const FINISHED_KEY = 'finished';
+
+function finished(stored = {}) {
+  const storage = fakeStorage(stored);
+  const api = load(
+    FILE,
+    ['FINISHED_MAX', 'loadFinished', 'isFinished', 'markFinished'],
+    { FINISHED_KEY, ...storage },
+  );
+  return { ...api, storage };
+}
+
+test('a watched video stays known so the list cannot take it back', () => {
+  const api = finished();
+  assert.equal(api.isFinished('a'), false);
+  api.markFinished('a');
+  assert.equal(api.isFinished('a'), true);
+  assert.equal(api.isFinished('b'), false);
+  assert.equal(api.isFinished(null), false);
+});
+
+test('the watched record evicts the oldest ids instead of growing forever', () => {
+  const api = finished();
+  const overflow = api.FINISHED_MAX + 10;
+  for (let i = 0; i < overflow; i++) api.markFinished(`v${i}`);
+  const kept = Object.keys(api.loadFinished());
+  assert.equal(kept.length, api.FINISHED_MAX);
+  assert.equal(api.isFinished('v0'), false, 'the first watched is the first forgotten');
+  assert.equal(api.isFinished(`v${overflow - 1}`), true);
+});
+
+test('a corrupt watched record is ignored instead of throwing', () => {
+  assert.deepEqual(finished({ [FINISHED_KEY]: 'not json' }).loadFinished(), {});
+  assert.deepEqual(finished({ [FINISHED_KEY]: '"nope"' }).loadFinished(), {});
+});
+
 // --- navigation cursor ----------------------------------------------------
 
 const CURSOR_KEY = 'cursor';

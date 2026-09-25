@@ -27,7 +27,13 @@ Tracks every YouTube video you open and lists them in a floating panel, sorted b
 duration, so a watch list can be drained shortest-first. Durations, titles and
 channels missing from the player are filled in by scraping the watch page in the
 background; the queue lives in shared storage, so it survives navigation and is
-picked up by whichever tab is still open.
+picked up by whichever tab is still open. That storage has no compare-and-swap,
+so two tabs adding their video at the same instant used to erase one another: with
+a batch of tabs opened at once, several would end up with a red dot until they
+were reloaded one by one. A tab whose own video disappears from a write it did not
+make now adds it back, on the change event, once a second, and one last time when
+the tab goes away, since a tab closed right after being overwritten would
+otherwise take its video with it.
 
 | Shortcut | Action |
 | --- | --- |
@@ -36,8 +42,22 @@ picked up by whichever tab is still open.
 | `Shift`+`P` | Previous video |
 | `Escape` | Close the panel |
 
-The dot on the toggle button is green when the current video is tracked, red when
-it is not, gray off a video page. Shift-clicking the refresh button re-fetches
+A video is dropped from the list once fewer than five seconds are left to play,
+and is not tracked again if you open it later: the last seconds are the outro, and
+waiting for the end event misses every video left during the credits. The ids of
+the videos watched that way are kept aside (the last 500), and "Vider la liste"
+forgets them, which is how a video gets tracked a second time.
+
+Moving on to the next video does not rely on the media element's `ended` event
+alone: seeking to the last frame with the arrow keys often does not fire it, and a
+post-roll ad swallows it (the event belongs to the ad, and nothing fires again
+once it is over). The player's own ENDED state is polled instead, and trusted only
+when the clock, or that five-second retirement, confirms the video did reach its
+end, so a state left over from the previous video cannot skip the next one.
+
+The dot on the toggle button is green when the current video is tracked, blue when
+it was already watched and is deliberately left out, red when it is neither, gray
+off a video page. Shift-clicking the refresh button re-fetches
 every entry instead of only the incomplete ones. Set `DEBUG = true` near the top
 of the file to see why a heuristic (autoplay, ad detection, a fetch) declined.
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.4.1
+// @version      1.6.0
 // @description  Track and sort your YouTube videos by duration via a floating panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -127,6 +127,7 @@
   const CURSOR_KEY   = 'yt_sorter_cursor';
   const SYNC_KEY     = 'yt_sorter_sync';
   const PAUSE_KEY    = 'yt_sorter_pause';
+  const FINISHED_KEY = 'yt_sorter_finished';
 
   function loadStore() {
     try { return JSON.parse(GM_getValue(STORE_KEY, '{}')); } catch (_) { return {}; }
@@ -149,8 +150,51 @@
     return result === undefined ? store : result;
   }
 
+  // The video this tab put in the list, as long as it is still the one on
+  // screen. Kept so a write from another tab that dropped it can be undone
+  // (reassertOwnVideo), and cleared as soon as the removal was asked for.
+  let registeredVid = null;
+
+  function forgetVideo(vid) {
+    if (vid === registeredVid) registeredVid = null;
+    mutateStore(draft => { delete draft[vid]; });
+  }
+
   function currentOrder() {
     return GM_getValue(ORDER_KEY, 'asc');
+  }
+
+  // Videos watched to the end are remembered apart from the list, because
+  // removing one is not enough: registerCurrentVideo keeps running while the
+  // page stays open (and again on every navigation back to it), so without this
+  // the entry would reappear seconds after being dropped.
+  //
+  // Only the ids are kept, oldest evicted first, so the record cannot grow
+  // without bound. Emptying the list forgets them, which is the way back for a
+  // video you want to watch, and track, a second time.
+  const FINISHED_MAX = 500;
+
+  function loadFinished() {
+    try {
+      const data = JSON.parse(GM_getValue(FINISHED_KEY, '{}'));
+      return data && typeof data === 'object' ? data : {};
+    } catch (_) { return {}; }
+  }
+
+  function isFinished(vid) {
+    return !!vid && Object.prototype.hasOwnProperty.call(loadFinished(), vid);
+  }
+
+  function markFinished(vid) {
+    const data = loadFinished();
+    data[vid] = Date.now();
+    const vids = Object.keys(data);
+    if (vids.length > FINISHED_MAX) {
+      vids.sort((a, b) => data[a] - data[b])
+        .slice(0, vids.length - FINISHED_MAX)
+        .forEach(old => { delete data[old]; });
+    }
+    GM_setValue(FINISHED_KEY, JSON.stringify(data));
   }
 
   // The channel is best-effort: YouTube does not always expose it (Shorts, some
@@ -536,6 +580,10 @@
   // Hand the queue over immediately on navigation instead of waiting for the
   // lock to go stale, and keep the results already fetched.
   window.addEventListener('pagehide', () => {
+    // Last chance for this tab to put its own video back. Tabs opened in a batch
+    // and closed just as fast can be overwritten seconds before they go away,
+    // with nothing left afterwards to notice it.
+    reassertOwnVideo();
     if (!syncRunning) return;
     syncState.owner = null;
     syncState.beat = 0;
@@ -582,7 +630,9 @@
 
   function registerAfterAd() {
     if (waitingForAd || !isAdPlaying()) return;
-    waitForAdToEnd(() => registerCurrentVideo(0));
+    // A post-roll leaves the player already finished, so the video is done as
+    // soon as the ad is: check it here rather than waiting for the next tick.
+    waitForAdToEnd(() => { registerCurrentVideo(0); checkPlaybackFinished(); });
   }
 
   // Each fresh call supersedes the retry chain of the previous one, so several
@@ -594,6 +644,7 @@
     if (!isVideoPage()) return;
     const vid = currentVid();
     if (!vid) return;
+    if (isFinished(vid)) { updateDot(); return; }
 
     registerAfterAd();
 
@@ -637,13 +688,35 @@
       }
     });
 
+    registeredVid = vid;
     const order = currentOrder();
     saveCursor(sortedItems(store, order), vid, order);
     updateDot();
+    // The panel is not rebuilt anywhere else on this path, and most
+    // registrations land on a retry, seconds after the navigation render: without
+    // this the video is in the list but not on screen until something else
+    // happens to redraw it.
+    requestRender();
+    updateTotal();
 
     if ((duration == null || titleIsGeneric || isAdPlaying()) && attempt < 15) {
       setTimeout(() => registerCurrentVideo(attempt + 1, run), 1000);
     }
+  }
+
+  // GM storage has no compare-and-swap, and a write carries the writer's whole
+  // snapshot of the list. Two tabs registering their own video at the same
+  // moment (a handful of videos opened in background tabs at once) both read the
+  // blob before the other writes, so the second write erases the first one's
+  // entry. The tab that lost has nothing left to trigger a retry, which is why
+  // that video only appeared after reloading its tab. Put it back instead.
+  function reassertOwnVideo() {
+    if (!registeredVid || registeredVid !== currentVid()) return;
+    // Runs on every write from another tab, so the extra storage read only
+    // happens once the entry is actually gone.
+    if (loadStore()[registeredVid] || isFinished(registeredVid)) return;
+    log('re-registering', registeredVid, 'after another tab overwrote it');
+    registerCurrentVideo();
   }
 
   // A brief add/remove race (stale store write, leftover `ended`) must not
@@ -670,6 +743,14 @@
       clearTimeout(dotRedTimer);
       dotRedTimer = null;
       paintDot('#4caf50', 'Vidéo suivie ✓');
+      return;
+    }
+    // Red means "should be in the list and is not", so a video left out on
+    // purpose gets its own colour rather than looking like a failure.
+    if (isFinished(vid)) {
+      clearTimeout(dotRedTimer);
+      dotRedTimer = null;
+      paintDot('#3ea6ff', 'Déjà regardée');
       return;
     }
     if (dotRedTimer) return;
@@ -1046,7 +1127,7 @@
         delBtn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
-          mutateStore(draft => { delete draft[v.vid]; });
+          forgetVideo(v.vid);
           renderList();
         });
 
@@ -1093,9 +1174,17 @@
     // A hand-curated list is not something to drop on a stray click.
     btnClear.addEventListener('click', () => {
       const count = Object.keys(loadStore()).length;
-      if (count === 0) return;
-      if (!confirm(`Retirer les ${count} vidéos de la liste ?`)) return;
+      const finished = Object.keys(loadFinished()).length;
+      if (count === 0 && finished === 0) return;
+      const message = count > 0
+        ? `Retirer les ${count} vidéos de la liste ?`
+        : `Oublier les ${finished} vidéos déjà regardées ?`;
+      if (!confirm(message)) return;
+      registeredVid = null;
       saveStore({});
+      // Emptying the list is also the reset for the watched videos: without it
+      // they could never be tracked again.
+      GM_setValue(FINISHED_KEY, '{}');
       renderList();
     });
 
@@ -1112,7 +1201,7 @@
       if (!vid) return;
       const order = currentOrder();
       const next = nextItem(sortedItems(loadStore(), order), vid, order);
-      mutateStore(draft => { delete draft[vid]; });
+      forgetVideo(vid);
       if (next && next.vid !== vid) goToVideo(next.vid);
     });
 
@@ -1209,6 +1298,7 @@
   // ---------------------------------------------------------------------------
   GM_addValueChangeListener(STORE_KEY, (key, oldValue, newValue, remote) => {
     if (!remote) return;
+    reassertOwnVideo();
     requestRender();
     updateTotal();
     updateDot();
@@ -1249,12 +1339,67 @@
   // The element is tracked instead of a boolean: YouTube can swap the <video>
   // on navigation, and hover previews on the home page use their own element
   // whose 'ended' must not trigger navigation.
-  let endedListenerTarget = null;
-  let autoplayHandledVid = null;
+  let listenedVideo = null;
+  let endHandledVid = null;
+  let retiredVid = null;
   let lastPageVid = null;
 
   function playerVideo() {
     return document.querySelector('#movie_player video, #shorts-player video');
+  }
+
+  // Drop the video from the list and remember it as watched, keeping its slot so
+  // next/prev still resume from there once the entry is gone.
+  function retireVideo(vid) {
+    markFinished(vid);
+    const store = loadStore();
+    if (!store[vid]) return;
+    const order = currentOrder();
+    saveCursor(sortedItems(store, order), vid, order);
+    forgetVideo(vid);
+    updateDot();
+    requestRender();
+    updateTotal();
+  }
+
+  function playingVideoId() {
+    try { return moviePlayer()?.getVideoData?.()?.video_id || null; } catch (_) { return null; }
+  }
+
+  // The last seconds are the outro, so a video this close to its end counts as
+  // watched. Waiting for `ended` misses the ones left during the credits, and
+  // misses them for good once autoplay hands the tab to YouTube's end screen.
+  const NEAR_END_SECONDS = 5;
+
+  // The <video> clock only describes the video outside of an ad: during one, and
+  // for a moment after it, it describes the ad, whose own last seconds would
+  // otherwise retire a video that has not even started.
+  function clockDescribesVideo(mediaDuration, known) {
+    if (!isFinite(mediaDuration) || mediaDuration <= 0) return false;
+    return !(known && looksLikeAdDuration(Math.round(mediaDuration), known));
+  }
+
+  function onVideoTimeUpdate(e) {
+    const video = listenedVideo;
+    if (!video || (e?.target && e.target !== video)) return;
+    // This fires about four times a second, so nothing above is read before the
+    // clock says we are in the last seconds (NaN while loading fails the test).
+    if (!(video.duration - video.currentTime <= NEAR_END_SECONDS)) return;
+    if (!isVideoPage() || isAdPlaying()) return;
+
+    const vid = currentVid();
+    if (!vid || retiredVid === vid) return;
+    if (video !== playerVideo()) return;
+    // The element survives an SPA navigation, so it can still be finishing the
+    // previous video while the URL already names the next one.
+    const playingId = playingVideoId();
+    if (playingId && playingId !== vid) return;
+
+    const known = loadStore()[vid]?.duration ?? null;
+    if (!clockDescribesVideo(video.duration, known)) return;
+
+    retiredVid = vid;
+    retireVideo(vid);
   }
 
   // Ads, source swaps, and a still-loading <video> all fire `ended`. None of
@@ -1271,7 +1416,7 @@
     const vid = currentVid();
     const player = moviePlayer();
     try {
-      const playingId = player?.getVideoData?.()?.video_id;
+      const playingId = playingVideoId();
       if (playingId && vid && playingId !== vid) return reject(`player holds ${playingId}, page is ${vid}`);
       // 0 = ENDED. Any other state means this HTML5 event is leftover.
       const state = typeof player?.getPlayerState === 'function' ? player.getPlayerState() : 0;
@@ -1295,36 +1440,101 @@
     return true;
   }
 
-  function onVideoEnded(e) {
-    if (e?.target && e.target !== endedListenerTarget) return;
-    if (!GM_getValue(AUTOPLAY_KEY, true)) return;
-    if (!isVideoPage()) return;
-    if (!isRealVideoEnd(endedListenerTarget)) return;
-
-    const vid = currentVid();
-    if (!vid || autoplayHandledVid === vid) return;
-    autoplayHandledVid = vid;
+  // Retire the video, then move on unless autoplay is off. Shared by every way
+  // of noticing the end, so whichever one fires first wins and the others are
+  // no-ops for that video.
+  function finishVideo(vid) {
+    if (!vid || endHandledVid === vid) return;
+    endHandledVid = vid;
 
     const order = currentOrder();
     const next = nextItem(sortedItems(loadStore(), order), vid, order);
 
-    mutateStore(draft => { delete draft[vid]; });
-    updateDot();
+    retireVideo(vid);
 
-    if (next && next.vid !== vid) {
-      goToVideo(next.vid);
-    }
+    if (!GM_getValue(AUTOPLAY_KEY, true)) return;
+    if (next && next.vid !== vid) goToVideo(next.vid);
   }
 
-  function attachEndedListener() {
+  function onVideoEnded(e) {
+    if (e?.target && e.target !== listenedVideo) return;
+    if (!isVideoPage()) return;
+    if (!isRealVideoEnd(listenedVideo)) return;
+    finishVideo(currentVid());
+  }
+
+  // `ended` cannot be the only signal. Seeking to the last frame, with the arrow
+  // keys or by dragging the bar, leaves the player finished without firing it,
+  // and a post-roll ad swallows it: the event that does fire belongs to the ad,
+  // and nothing fires again once the ad is over. The player's own state survives
+  // both, so it is polled as well.
+  function playerState() {
+    try {
+      const player = moviePlayer();
+      return typeof player?.getPlayerState === 'function' ? player.getPlayerState() : null;
+    } catch (_) { return null; }
+  }
+
+  // A seek to the end sometimes leaves the player paused on the last frame
+  // rather than ended, and then nothing would ever move the list on.
+  const PAUSED_AT_END = 0.5;
+
+  function checkPlaybackFinished() {
+    if (isAdPlaying() || !isVideoPage()) return;
+
+    const vid = currentVid();
+    if (!vid || endHandledVid === vid) return;
+    // The player is reused across navigations, so it can still be reporting the
+    // end of the video we just left.
+    const playingId = playingVideoId();
+    if (playingId && playingId !== vid) return;
+
+    const video = playerVideo();
+    // Infinity on a live stream and NaN while loading both fail every
+    // comparison below, which is what should happen.
+    const remaining = video ? video.duration - video.currentTime : NaN;
+    const nearEnd = remaining <= NEAR_END_SECONDS;
+
+    // 0 = ENDED. Left over from the previous video it would skip this one before
+    // it starts, so something has to vouch for the end: the clock, or the
+    // retirement that happened in the last seconds. The latter is what stands in
+    // for a clock that describes the ad rather than the video, after a post-roll.
+    if (playerState() === 0) {
+      if (!nearEnd && !isFinished(vid)) return;
+      log('player reports ENDED without an `ended` event, moving on from', vid);
+    } else if (video?.paused && remaining <= PAUSED_AT_END
+               && clockDescribesVideo(video.duration, loadStore()[vid]?.duration ?? null)) {
+      log('player paused on the last frame, moving on from', vid);
+    } else {
+      return;
+    }
+
+    finishVideo(vid);
+  }
+
+  // The moment the media element knows its length is the moment the entry can
+  // hold a real duration instead of '?:??'.
+  function onPlayerReady(e) {
+    if (e?.target && e.target !== listenedVideo) return;
+    registerCurrentVideo();
+  }
+
+  const PLAYER_EVENTS = {
+    ended: onVideoEnded,
+    timeupdate: onVideoTimeUpdate,
+    loadedmetadata: onPlayerReady,
+    durationchange: onPlayerReady,
+  };
+
+  function attachPlayerListeners() {
     if (!isVideoPage()) return;
     const video = playerVideo();
-    if (!video || video === endedListenerTarget) return;
-    if (endedListenerTarget) {
-      endedListenerTarget.removeEventListener('ended', onVideoEnded);
+    if (!video || video === listenedVideo) return;
+    for (const [type, handler] of Object.entries(PLAYER_EVENTS)) {
+      listenedVideo?.removeEventListener(type, handler);
+      video.addEventListener(type, handler);
     }
-    endedListenerTarget = video;
-    video.addEventListener('ended', onVideoEnded);
+    listenedVideo = video;
   }
 
   // ---------------------------------------------------------------------------
@@ -1345,14 +1555,15 @@
   function onPage() {
     const vid = currentVid();
     if (vid !== lastPageVid) {
-      autoplayHandledVid = null;
+      endHandledVid = null;
+      retiredVid = null;
       lastPageVid = vid;
       // The previous page's ad may never be seen ending now that we left it.
       stopAdWait();
     }
     attachUI();
     registerCurrentVideo();
-    attachEndedListener();
+    attachPlayerListeners();
     resumeSync();
     scheduleAutoSync();
     // Slight delay to let registerCurrentVideo save first
@@ -1371,6 +1582,14 @@
   document.addEventListener('yt-navigate-finish', onPage);
   window.addEventListener('popstate', onPage);
 
+  // yt-navigate-finish also fires while location.href still names the previous
+  // video, so that call registers the wrong one and the new video waits for the
+  // poll below. Hence the short tick: it is the floor on how long a video can
+  // stay out of the list, and comparing two strings costs nothing.
+  const URL_POLL = 250;
+  const HOUSEKEEPING_EVERY = 4;
+  let ticks = 0;
+
   let lastUrl = location.href;
   setInterval(() => {
     if (location.href !== lastUrl) {
@@ -1378,13 +1597,26 @@
       onPage();
       return;
     }
+    checkPlaybackFinished();
+    if (++ticks % HOUSEKEEPING_EVERY) return;
     // The button stays on every YouTube page, so put it back whenever YouTube
     // wipes the part of the DOM it lives in.
     if (uiBtn && !document.body.contains(uiBtn)) attachUI();
-    attachEndedListener();
+    attachPlayerListeners();
+    // Not only on the change event: a background tab has its timers throttled
+    // and can miss one, and with a dozen tabs opened at once the tab that was
+    // overwritten is exactly the one nothing else is going to wake up.
+    reassertOwnVideo();
     // Also covers the tab that owned the queue being closed mid-sync.
     resumeSync();
-  }, 1000);
+  }, URL_POLL);
+
+  // The watch page's data can land well after the navigation event, and the
+  // player exposes the title and the duration later still. Registering again on
+  // each of those replaces a guessed entry ('YouTube', '?:??') with the real one
+  // as soon as it exists, instead of on the next one-second retry.
+  document.addEventListener('yt-page-data-updated', () => registerCurrentVideo());
+  document.addEventListener('yt-player-updated', () => registerCurrentVideo());
 
   // ---------------------------------------------------------------------------
   // Shortcuts: Shift+N (next+remove), Ctrl+N (next keep), Shift+P (previous)
@@ -1404,7 +1636,7 @@
     const order = currentOrder();
     const items = sortedItems(loadStore(), order);
     const target = direction === 'prev' ? prevItem(items, vid, order) : nextItem(items, vid, order);
-    if (removeCurrent) mutateStore(draft => { delete draft[vid]; });
+    if (removeCurrent) forgetVideo(vid);
     if (target && target.vid !== vid) goToVideo(target.vid);
   }
 
