@@ -13,6 +13,7 @@ a script and confirm the install prompt:
 
 - [youtube-tab-sorter.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-tab-sorter.user.js)
 - [youtube-playback-speed.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-playback-speed.user.js)
+- [youtube-ad-skip.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-ad-skip.user.js)
 - [riot-fb-oauth-auto.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/riot-fb-oauth-auto.user.js)
 - [riot-google-oauth-auto.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/riot-google-oauth-auto.user.js)
 
@@ -73,6 +74,17 @@ through the player's own rate list, with a brief on-screen bezel.
 native slow-down cannot be reached at all. `>` and `<` are accepted too, which
 covers QWERTY. The trade-off is that `?` is YouTube's help shortcut, hence the
 dialog dismissal in the script.
+
+### youtube-ad-skip
+
+Skips an in-player ad by reloading the current video where it left off, instead
+of clicking Skip. That reload, given no quality, reopens the player at 480p
+(`large`). The quality is therefore noted while the video is playing and sent
+back with the reload. It is not read during the ad: the ad stream is often
+already 480p, and storing that would lock the drop in. The level that was
+actually playing becomes the selected one, so Auto does not stay on Auto.
+Banners (masthead, side panel, product shelf) are hidden. Shorts are left
+alone. An ad before the video has had a quality yet has nothing to restore.
 
 ### riot-fb-oauth-auto, riot-google-oauth-auto
 
