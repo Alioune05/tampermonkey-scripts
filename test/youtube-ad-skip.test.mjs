@@ -16,6 +16,11 @@ const api = load(FILE, [
   'isMobileHost',
   'waitsForAdVideo',
   'adVideoReady',
+  'PLAYING',
+  'isPlaying',
+  'parsePosition',
+  'nextPosition',
+  'resumeTime',
 ]);
 
 test('only real quality levels are kept', () => {
@@ -93,4 +98,37 @@ test('a normal video ad waits until its media is playing; a pie or a survey does
   assert.equal(api.adVideoReady({ src: 'blob:ad', paused: true, duration: 15 }), false);
   assert.equal(api.adVideoReady({ src: 'blob:ad', paused: false, duration: NaN }), false);
   assert.equal(api.adVideoReady({ src: 'blob:ad', paused: false, duration: 15 }), true);
+});
+
+test('the position is only sampled while the content actually plays', () => {
+  assert.equal(api.isPlaying({ getPlayerState: () => 1 }), true);
+  assert.equal(api.isPlaying({ getPlayerState: () => -1 }), false);
+  assert.equal(api.isPlaying({ getPlayerState: () => 3 }), false);
+  assert.equal(api.isPlaying({}), true);
+});
+
+test('a stored position survives a refresh only if it is well formed', () => {
+  assert.deepEqual(api.parsePosition('{"videoId":"abc","time":312.4}'), { videoId: 'abc', time: 312.4 });
+  assert.equal(api.parsePosition(null), null);
+  assert.equal(api.parsePosition('not json'), null);
+  assert.equal(api.parsePosition('{"videoId":"","time":3}'), null);
+  assert.equal(api.parsePosition('{"videoId":"abc","time":null}'), null);
+});
+
+test('one backward reading is the ad cue, two are a real seek', () => {
+  const saved = { videoId: 'abc', time: 300.4 };
+  const cue = api.nextPosition(saved, 'abc', 295, 0);
+  assert.equal(cue.position, saved);
+  assert.equal(cue.backward, 1);
+  assert.deepEqual(api.nextPosition(saved, 'abc', 295, 1), { position: { videoId: 'abc', time: 295 }, backward: 0 });
+  assert.deepEqual(api.nextPosition(saved, 'abc', 300.9, 0), { position: { videoId: 'abc', time: 300.9 }, backward: 0 });
+  assert.deepEqual(api.nextPosition(null, 'abc', 4, 0), { position: { videoId: 'abc', time: 4 }, backward: 0 });
+});
+
+test('another video does not inherit the previous one\'s position', () => {
+  const saved = { videoId: 'old', time: 1200 };
+  assert.deepEqual(api.nextPosition(saved, 'new', 0.5, 0), { position: { videoId: 'new', time: 0.5 }, backward: 0 });
+  assert.equal(api.resumeTime(saved, 'old', 3), 1200);
+  assert.equal(api.resumeTime(saved, 'new', 3), 3);
+  assert.equal(api.resumeTime(null, 'new', 3), 3);
 });

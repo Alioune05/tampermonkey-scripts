@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Ad Skip
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.0.0
+// @version      1.0.2
 // @description  Skip in-player YouTube ads by reloading the video, without dropping quality to 480p
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -40,6 +40,11 @@
 
   const RESTORE_ATTEMPTS = 20;
   const RESTORE_EVERY_MS = 250;
+  // Close enough to the sampled second. A keyframe rewind is several seconds.
+  const POSITION_TOLERANCE_S = 0.5;
+  // Per tab, so a refresh still knows where the video was.
+  const POSITION_KEY = 'yt-ad-skip:position';
+  const PLAYING = 1;
 
   // Tokens getPlaybackQuality() actually returns. `large` is 480p: it is a
   // real choice, and also what the player falls back to when a reload omits
@@ -50,7 +55,12 @@
   ]);
 
   let savedQuality = null;
+  // { videoId, time }: the last second seen while the content was playing.
+  let savedPosition = null;
+  // How many polls in a row the clock has jumped backward. One is the ad cue.
+  let backwardPolls = 0;
   let restoreTimer = null;
+  let positionTimer = null;
 
   function usableQuality(quality) {
     return typeof quality === 'string' && QUALITY_LEVELS.has(quality) ? quality : null;
@@ -64,6 +74,72 @@
   // A missing or non-level reading must not wipe a quality sampled earlier.
   function qualityToKeep(reading, saved) {
     return reading || saved || null;
+  }
+
+  function readTime(player) {
+    if (!player || typeof player.getCurrentTime !== 'function') return null;
+    const time = player.getCurrentTime();
+    return Number.isFinite(time) ? time : null;
+  }
+
+  function readVideoId(player) {
+    if (!player || typeof player.getVideoData !== 'function') return null;
+    try {
+      const data = player.getVideoData();
+      return (data && data.video_id) || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Before a pre-roll the player reports a start it has not played yet.
+  function isPlaying(player) {
+    return !player || typeof player.getPlayerState !== 'function' || player.getPlayerState() === PLAYING;
+  }
+
+  function parsePosition(raw) {
+    try {
+      const p = JSON.parse(raw);
+      return p && typeof p.videoId === 'string' && p.videoId && Number.isFinite(p.time) ? p : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // YouTube pulls the clock back to the ad cue just before `.ad-showing`
+  // exists. One backward reading is that cue. A real seek is still behind
+  // on the next poll, and then it is kept. Another video starts afresh.
+  function nextPosition(saved, videoId, time, backward) {
+    const fresh = { position: { videoId, time }, backward: 0 };
+    if (!saved || saved.videoId !== videoId || time >= saved.time - 1) return fresh;
+    if (backward + 1 >= 2) return fresh;
+    return { position: saved, backward: backward + 1 };
+  }
+
+  // Where the content resumes after an ad. A position from another video
+  // (SPA navigation) is not this one's.
+  function resumeTime(saved, videoId, fallback) {
+    return saved && saved.videoId === videoId ? saved.time : fallback;
+  }
+
+  function loadPosition() {
+    try {
+      return parsePosition(sessionStorage.getItem(POSITION_KEY));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function rememberTime(videoId, time) {
+    const next = nextPosition(savedPosition, videoId, time, backwardPolls);
+    backwardPolls = next.backward;
+    if (next.position === savedPosition) return;
+    savedPosition = next.position;
+    try {
+      sessionStorage.setItem(POSITION_KEY, JSON.stringify(savedPosition));
+    } catch (_) {
+      // Storage refused: the in-memory position still covers this page.
+    }
   }
 
   function loadVars(videoId, start, quality) {
@@ -161,12 +237,52 @@
     }, RESTORE_EVERY_MS);
   }
 
+  // `start` begins at the previous keyframe, a few seconds early. seekTo puts
+  // the playhead on the second sampled while the content was still playing.
+  // The clock still shows that second until the reload's own seek lands, so a
+  // landing only counts after that rewind has been seen.
+  function restorePosition(videoId, time) {
+    if (!Number.isFinite(time) || time < 0.5) return;
+    if (positionTimer != null) clearInterval(positionTimer);
+    let tries = 0;
+    let stable = 0;
+    let sawRewind = false;
+    const attempt = () => {
+      tries += 1;
+      const movie = document.querySelector('#movie_player');
+      let ready = false;
+      if (movie && typeof movie.getVideoData === 'function' && typeof movie.getDuration === 'function') {
+        try {
+          const data = movie.getVideoData();
+          ready = !!(data && data.video_id === videoId && movie.getDuration() > 0);
+        } catch (_) {
+          ready = false;
+        }
+      }
+      const now = readTime(movie);
+      const landed = now != null && Math.abs(now - time) <= POSITION_TOLERANCE_S;
+      if (ready && now != null && now < time - POSITION_TOLERANCE_S) sawRewind = true;
+      if (ready && sawRewind && !landed && typeof movie.seekTo === 'function') movie.seekTo(time, true);
+      if (ready && sawRewind && landed) stable += 1;
+      else stable = 0;
+      // No rewind after a second means `start` already opened at the right second.
+      const stayed = ready && !sawRewind && landed && tries >= 4;
+      if (stable >= 2 || stayed || tries >= RESTORE_ATTEMPTS) {
+        clearInterval(positionTimer);
+        positionTimer = null;
+      }
+    };
+    positionTimer = setInterval(attempt, RESTORE_EVERY_MS);
+    attempt();
+  }
+
   function reloadContent(playerEl, player, quality) {
-    if (typeof player.getVideoData !== 'function' || typeof player.getCurrentTime !== 'function') return;
-    const data = player.getVideoData();
-    const videoId = data && data.video_id;
-    const start = Math.floor(player.getCurrentTime());
-    if (!videoId || !Number.isFinite(start)) return;
+    const videoId = readVideoId(player);
+    // Last second while content was playing, kept across a refresh for a
+    // pre-roll. The clock during the ad is the break point, already behind
+    // the frame that was on screen.
+    const time = resumeTime(savedPosition, videoId, readTime(player));
+    if (!videoId || time == null) return;
 
     const movie = document.querySelector('#movie_player');
     // The reload drops the caption track. Toggling a second later turns it
@@ -176,12 +292,15 @@
       setTimeout(() => movie.toggleSubtitlesOn(), 1000);
     }
 
-    const vars = loadVars(videoId, start, quality);
+    // Integer seconds: the player parameter drops the fraction, and playback
+    // still opens on the keyframe before that. restorePosition corrects it.
+    const vars = loadVars(videoId, Math.floor(time), quality);
     if (typeof playerEl.loadVideoWithPlayerVars === 'function') playerEl.loadVideoWithPlayerVars(vars);
     else if (typeof playerEl.loadVideoByPlayerVars === 'function') playerEl.loadVideoByPlayerVars(vars);
     else return;
 
     restoreQuality(quality);
+    restorePosition(videoId, time);
   }
 
   function skipAd() {
@@ -196,6 +315,13 @@
       // Sampled only while the content plays. During an ad the same call
       // reports the ad stream, which is often already 480p.
       savedQuality = qualityToKeep(readQuality(player), savedQuality);
+      // Skip samples while the playhead is being put back: that reading is
+      // still the keyframe, and it would overwrite the real position.
+      if (positionTimer == null && isPlaying(player)) {
+        const videoId = readVideoId(player);
+        const time = readTime(player);
+        if (videoId && time != null) rememberTime(videoId, time);
+      }
       return;
     }
 
@@ -218,6 +344,7 @@
     reloadContent(playerEl, player, savedQuality);
   }
 
+  savedPosition = loadPosition();
   hideStaticAds();
   removeReelAds();
   setInterval(removeReelAds, 1000);
