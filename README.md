@@ -43,8 +43,8 @@ otherwise take its video with it.
 | `Shift`+`P` | Previous video |
 | `Escape` | Close the panel |
 
-A video is dropped from the list once fewer than five seconds are left to play,
-and is not tracked again if you open it later: the last seconds are the outro, and
+A video is dropped from the list once the last 5% of it is left to play (at
+least five seconds), and is not tracked again if you open it later: that is the outro, and
 waiting for the end event misses every video left during the credits. The ids of
 the videos watched that way are kept aside (the last 500), and "Vider la liste"
 forgets them, which is how a video gets tracked a second time. With autoplay on,

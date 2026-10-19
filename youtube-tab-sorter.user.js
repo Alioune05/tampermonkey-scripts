@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.7.0
+// @version      1.8.0
 // @description  Track and sort your YouTube videos by duration via a floating panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -1366,10 +1366,19 @@
     try { return moviePlayer()?.getVideoData?.()?.video_id || null; } catch (_) { return null; }
   }
 
-  // The last seconds are the outro, so a video this close to its end counts as
+  // The last stretch is the outro, so a video this close to its end counts as
   // watched. Waiting for `ended` misses the ones left during the credits, and
   // misses them for good once autoplay hands the tab to YouTube's end screen.
+  // The outro grows with the video, hence a share of its length, with a floor
+  // so a short video is not retired halfway through its last sentence.
   const NEAR_END_SECONDS = 5;
+  const NEAR_END_RATIO = 0.05;
+
+  // Infinity on a live stream must not make the whole stream "near the end".
+  function nearEndWindow(mediaDuration) {
+    if (!isFinite(mediaDuration)) return NEAR_END_SECONDS;
+    return Math.max(NEAR_END_SECONDS, mediaDuration * NEAR_END_RATIO);
+  }
 
   // The <video> clock only describes the video outside of an ad: during one, and
   // for a moment after it, it describes the ad, whose own last seconds would
@@ -1425,8 +1434,8 @@
     const video = listenedVideo;
     if (!video || (e?.target && e.target !== video)) return;
     // This fires about four times a second, so nothing above is read before the
-    // clock says we are in the last seconds (NaN while loading fails the test).
-    if (!(video.duration - video.currentTime <= NEAR_END_SECONDS)) { cancelSkip(); return; }
+    // clock says we are near the end (NaN while loading fails the test).
+    if (!(video.duration - video.currentTime <= nearEndWindow(video.duration))) { cancelSkip(); return; }
 
     const vid = endingVideoId(video);
     if (!vid) return;
@@ -1529,7 +1538,7 @@
     // Infinity on a live stream and NaN while loading both fail every
     // comparison below, which is what should happen.
     const remaining = video ? video.duration - video.currentTime : NaN;
-    const nearEnd = remaining <= NEAR_END_SECONDS;
+    const nearEnd = remaining <= nearEndWindow(video?.duration);
 
     // 0 = ENDED. Left over from the previous video it would skip this one before
     // it starts, so something has to vouch for the end: the clock, or the

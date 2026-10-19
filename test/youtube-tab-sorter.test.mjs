@@ -126,10 +126,21 @@ test('jsonUnescape swallows a malformed capture', () => {
 
 // --- retiring a video near its end ----------------------------------------
 
-const nearEnd = load(FILE, ['looksLikeAdDuration', 'NEAR_END_SECONDS', 'clockDescribesVideo']);
+const nearEnd = load(FILE, [
+  'looksLikeAdDuration',
+  'NEAR_END_SECONDS',
+  'NEAR_END_RATIO',
+  'nearEndWindow',
+  'clockDescribesVideo',
+]);
 
-test('the threshold leaves the last five seconds to the outro', () => {
-  assert.equal(nearEnd.NEAR_END_SECONDS, 5);
+test('the outro window is five percent of the video, never under five seconds', () => {
+  assert.equal(nearEnd.nearEndWindow(600), 30);
+  assert.equal(nearEnd.nearEndWindow(3600), 180);
+  assert.equal(nearEnd.nearEndWindow(60), 5, 'a short video keeps the floor');
+  // Live streams and a still-loading <video> fall back to the floor.
+  assert.equal(nearEnd.nearEndWindow(Infinity), 5);
+  assert.equal(nearEnd.nearEndWindow(NaN), 5);
 });
 
 test('an ad clock cannot retire the video it interrupts', () => {
