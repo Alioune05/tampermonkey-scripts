@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Ad Skip
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.0.2
+// @version      1.0.3
 // @description  Skip in-player YouTube ads by reloading the video, without dropping quality to 480p
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -42,6 +42,12 @@
   const RESTORE_EVERY_MS = 250;
   // Close enough to the sampled second. A keyframe rewind is several seconds.
   const POSITION_TOLERANCE_S = 0.5;
+  // Playback moves on between polls, so a little ahead is still on target.
+  const AHEAD_S = 2;
+  // A second of playing on target before the playhead is left alone.
+  const STABLE_POLLS = 4;
+  // A reload after several ads in a row can take a while to start playing.
+  const POSITION_ATTEMPTS = 60;
   // Per tab, so a refresh still knows where the video was.
   const POSITION_KEY = 'yt-ad-skip:position';
   const PLAYING = 1;
@@ -237,37 +243,35 @@
     }, RESTORE_EVERY_MS);
   }
 
-  // `start` begins at the previous keyframe, a few seconds early. seekTo puts
-  // the playhead on the second sampled while the content was still playing.
-  // The clock still shows that second until the reload's own seek lands, so a
-  // landing only counts after that rewind has been seen.
+  // Played on from the target, or still short of it / somewhere else.
+  function offTarget(time, now) {
+    return now < time - POSITION_TOLERANCE_S || now > time + AHEAD_S;
+  }
+
+  // `start` opens on the keyframe before it, a few seconds early. While the
+  // reload is loading the clock still shows `start`, and the jump back to the
+  // keyframe can come more than a second later. Only a playing content stream
+  // with no ad on screen has a position that will stay.
   function restorePosition(videoId, time) {
     if (!Number.isFinite(time) || time < 0.5) return;
     if (positionTimer != null) clearInterval(positionTimer);
     let tries = 0;
     let stable = 0;
-    let sawRewind = false;
     const attempt = () => {
       tries += 1;
       const movie = document.querySelector('#movie_player');
-      let ready = false;
-      if (movie && typeof movie.getVideoData === 'function' && typeof movie.getDuration === 'function') {
-        try {
-          const data = movie.getVideoData();
-          ready = !!(data && data.video_id === videoId && movie.getDuration() > 0);
-        } catch (_) {
-          ready = false;
-        }
-      }
       const now = readTime(movie);
-      const landed = now != null && Math.abs(now - time) <= POSITION_TOLERANCE_S;
-      if (ready && now != null && now < time - POSITION_TOLERANCE_S) sawRewind = true;
-      if (ready && sawRewind && !landed && typeof movie.seekTo === 'function') movie.seekTo(time, true);
-      if (ready && sawRewind && landed) stable += 1;
-      else stable = 0;
-      // No rewind after a second means `start` already opened at the right second.
-      const stayed = ready && !sawRewind && landed && tries >= 4;
-      if (stable >= 2 || stayed || tries >= RESTORE_ATTEMPTS) {
+      const playing = now != null && readVideoId(movie) === videoId && isPlaying(movie)
+        && document.querySelector('.ad-showing') == null;
+      if (!playing) {
+        stable = 0;
+      } else if (offTarget(time, now)) {
+        stable = 0;
+        if (typeof movie.seekTo === 'function') movie.seekTo(time, true);
+      } else {
+        stable += 1;
+      }
+      if (stable >= STABLE_POLLS || tries >= POSITION_ATTEMPTS) {
         clearInterval(positionTimer);
         positionTimer = null;
       }

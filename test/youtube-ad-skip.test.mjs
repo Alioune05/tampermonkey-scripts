@@ -21,6 +21,9 @@ const api = load(FILE, [
   'parsePosition',
   'nextPosition',
   'resumeTime',
+  'POSITION_TOLERANCE_S',
+  'AHEAD_S',
+  'offTarget',
 ]);
 
 test('only real quality levels are kept', () => {
@@ -123,6 +126,14 @@ test('one backward reading is the ad cue, two are a real seek', () => {
   assert.deepEqual(api.nextPosition(saved, 'abc', 295, 1), { position: { videoId: 'abc', time: 295 }, backward: 0 });
   assert.deepEqual(api.nextPosition(saved, 'abc', 300.9, 0), { position: { videoId: 'abc', time: 300.9 }, backward: 0 });
   assert.deepEqual(api.nextPosition(null, 'abc', 4, 0), { position: { videoId: 'abc', time: 4 }, backward: 0 });
+});
+
+test('the keyframe a reload opens on is off target, playing on from the target is not', () => {
+  assert.equal(api.offTarget(300.7, 296), true);
+  assert.equal(api.offTarget(300.7, 300), true);
+  assert.equal(api.offTarget(300.7, 300.7), false);
+  assert.equal(api.offTarget(300.7, 301.5), false);
+  assert.equal(api.offTarget(300.7, 340), true);
 });
 
 test('another video does not inherit the previous one\'s position', () => {
