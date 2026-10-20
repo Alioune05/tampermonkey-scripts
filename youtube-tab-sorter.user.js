@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.8.0
+// @version      1.9.0
 // @description  Track and sort your YouTube videos by duration via a floating panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -169,16 +169,23 @@
   // page stays open (and again on every navigation back to it), so without this
   // the entry would reappear seconds after being dropped.
   //
-  // Only the ids are kept, oldest evicted first, so the record cannot grow
-  // without bound. Emptying the list forgets them, which is the way back for a
-  // video you want to watch, and track, a second time.
+  // Each id expires FINISHED_TTL after it was watched, so opening the video
+  // again later tracks it again. Oldest are evicted first past FINISHED_MAX.
+  // Clicking the blue dot forgets one (restoreWatched), and emptying the list
+  // forgets them all.
   const FINISHED_MAX = 500;
+  const FINISHED_TTL = 10 * 60 * 1000;
 
   function loadFinished() {
-    try {
-      const data = JSON.parse(GM_getValue(FINISHED_KEY, '{}'));
-      return data && typeof data === 'object' ? data : {};
-    } catch (_) { return {}; }
+    let data;
+    try { data = JSON.parse(GM_getValue(FINISHED_KEY, '{}')); } catch (_) { return {}; }
+    if (!data || typeof data !== 'object') return {};
+    const now = Date.now();
+    const live = {};
+    for (const [vid, at] of Object.entries(data)) {
+      if (typeof at === 'number' && now - at < FINISHED_TTL) live[vid] = at;
+    }
+    return live;
   }
 
   function isFinished(vid) {
@@ -194,6 +201,13 @@
         .slice(0, vids.length - FINISHED_MAX)
         .forEach(old => { delete data[old]; });
     }
+    GM_setValue(FINISHED_KEY, JSON.stringify(data));
+  }
+
+  function unmarkFinished(vid) {
+    const data = loadFinished();
+    if (!Object.prototype.hasOwnProperty.call(data, vid)) return;
+    delete data[vid];
     GM_setValue(FINISHED_KEY, JSON.stringify(data));
   }
 
@@ -644,7 +658,7 @@
     if (!isVideoPage()) return;
     const vid = currentVid();
     if (!vid) return;
-    if (isFinished(vid)) { updateDot(); return; }
+    if (isLeftOut(vid)) { updateDot(); return; }
 
     registerAfterAd();
 
@@ -714,7 +728,7 @@
     if (!registeredVid || registeredVid !== currentVid()) return;
     // Runs on every write from another tab, so the extra storage read only
     // happens once the entry is actually gone.
-    if (loadStore()[registeredVid] || isFinished(registeredVid)) return;
+    if (loadStore()[registeredVid] || isLeftOut(registeredVid)) return;
     log('re-registering', registeredVid, 'after another tab overwrote it');
     registerCurrentVideo();
   }
@@ -722,12 +736,14 @@
   // A brief add/remove race (stale store write, leftover `ended`) must not
   // strobe the indicator. Green and gray apply immediately; red waits a beat.
   const DOT_RED_DELAY = 400;
+  const DOT_WATCHED = '#3ea6ff';
   let dotRedTimer = null;
 
   function paintDot(color, title) {
     const dot = document.getElementById('yts-dot');
     if (!dot) return;
     dot.style.background = color;
+    dot.style.cursor = color === DOT_WATCHED ? 'pointer' : '';
     dot.title = title;
   }
 
@@ -747,10 +763,10 @@
     }
     // Red means "should be in the list and is not", so a video left out on
     // purpose gets its own colour rather than looking like a failure.
-    if (isFinished(vid)) {
+    if (isLeftOut(vid)) {
       clearTimeout(dotRedTimer);
       dotRedTimer = null;
-      paintDot('#3ea6ff', 'Déjà regardée');
+      paintDot(DOT_WATCHED, 'Déjà regardée, cliquer pour la remettre dans la liste');
       return;
     }
     if (dotRedTimer) return;
@@ -1155,6 +1171,13 @@
       }
     }
 
+    btnDot.addEventListener('click', (e) => {
+      const vid = isVideoPage() ? currentVid() : null;
+      if (!isLeftOut(vid)) return;
+      e.stopPropagation();
+      restoreWatched(vid);
+    });
+
     btn.addEventListener('click', () => {
       setPanelOpen(true);
       renderList(true);
@@ -1181,6 +1204,7 @@
         : `Oublier les ${finished} vidéos déjà regardées ?`;
       if (!confirm(message)) return;
       registeredVid = null;
+      retiredVid = null;
       saveStore({});
       // Emptying the list is also the reset for the watched videos: without it
       // they could never be tracked again.
@@ -1351,6 +1375,7 @@
   // Drop the video from the list and remember it as watched, keeping its slot so
   // next/prev still resume from there once the entry is gone.
   function retireVideo(vid) {
+    retiredVid = vid;
     markFinished(vid);
     const store = loadStore();
     if (!store[vid]) return;
@@ -1360,6 +1385,23 @@
     updateDot();
     requestRender();
     updateTotal();
+  }
+
+  // The watched record expires, but the page that retired a video must not take
+  // it back while it is still open on it.
+  function isLeftOut(vid) {
+    return isFinished(vid) || (!!vid && vid === retiredVid);
+  }
+
+  // Watching it to the end again has to retire it again, but a player still
+  // sitting on the end would retire it, and move on, the moment it is back.
+  function restoreWatched(vid) {
+    unmarkFinished(vid);
+    const video = playerVideo();
+    const atEnd = !!video && video.duration - video.currentTime <= nearEndWindow(video.duration);
+    endHandledVid = atEnd ? vid : null;
+    retiredVid = null;
+    registerCurrentVideo();
   }
 
   function playingVideoId() {

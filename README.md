@@ -44,10 +44,10 @@ otherwise take its video with it.
 | `Escape` | Close the panel |
 
 A video is dropped from the list once the last 5% of it is left to play (at
-least five seconds), and is not tracked again if you open it later: that is the outro, and
+least five seconds), and is not tracked again if you reopen it within 10 minutes: that is the outro, and
 waiting for the end event misses every video left during the credits. The ids of
-the videos watched that way are kept aside (the last 500), and "Vider la liste"
-forgets them, which is how a video gets tracked a second time. With autoplay on,
+the videos watched that way are kept aside for those 10 minutes. Clicking the blue dot
+on such a video puts it back in the list, and "Vider la liste" forgets them all. With autoplay on,
 the next video starts half a second before the end, so the post-roll ad YouTube
 plays once a video is over never gets a chance to show.
 

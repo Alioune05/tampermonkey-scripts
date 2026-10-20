@@ -158,13 +158,25 @@ const FINISHED_KEY = 'finished';
 
 function finished(stored = {}) {
   const storage = fakeStorage(stored);
+  const clock = { now: 1_000_000 };
   const api = load(
     FILE,
-    ['FINISHED_MAX', 'loadFinished', 'isFinished', 'markFinished'],
-    { FINISHED_KEY, ...storage },
+    ['FINISHED_MAX', 'FINISHED_TTL', 'loadFinished', 'isFinished', 'markFinished', 'unmarkFinished'],
+    { FINISHED_KEY, Date: { now: () => clock.now }, ...storage },
   );
-  return { ...api, storage };
+  return { ...api, storage, clock };
 }
+
+test('a watched video is tracked again once its record expires', () => {
+  const api = finished();
+  api.markFinished('a');
+  api.clock.now += api.FINISHED_TTL - 1;
+  api.markFinished('b');
+  assert.equal(api.isFinished('a'), true, 'still inside the window');
+  api.clock.now += 1;
+  assert.equal(api.isFinished('a'), false);
+  assert.equal(api.isFinished('b'), true, 'each id keeps its own clock');
+});
 
 test('a watched video stays known so the list cannot take it back', () => {
   const api = finished();
@@ -173,6 +185,17 @@ test('a watched video stays known so the list cannot take it back', () => {
   assert.equal(api.isFinished('a'), true);
   assert.equal(api.isFinished('b'), false);
   assert.equal(api.isFinished(null), false);
+});
+
+test('a single watched video can be forgotten without touching the others', () => {
+  const api = finished();
+  api.markFinished('a');
+  api.markFinished('b');
+  api.unmarkFinished('a');
+  assert.equal(api.isFinished('a'), false);
+  assert.equal(api.isFinished('b'), true);
+  api.unmarkFinished('missing');
+  assert.deepEqual(Object.keys(api.loadFinished()), ['b']);
 });
 
 test('the watched record evicts the oldest ids instead of growing forever', () => {
