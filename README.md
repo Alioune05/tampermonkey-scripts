@@ -14,6 +14,7 @@ a script and confirm the install prompt:
 - [youtube-tab-sorter.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-tab-sorter.user.js)
 - [youtube-playback-speed.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-playback-speed.user.js)
 - [youtube-ad-skip.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-ad-skip.user.js)
+- [youtube-no-hotkey-help.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-no-hotkey-help.user.js)
 - [riot-fb-oauth-auto.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/riot-fb-oauth-auto.user.js)
 - [riot-google-oauth-auto.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/riot-google-oauth-auto.user.js)
 
@@ -75,6 +76,11 @@ native slow-down cannot be reached at all. `>` and `<` are accepted too, which
 covers QWERTY. The trade-off is that `?` is YouTube's help shortcut, hence the
 dialog dismissal in the script.
 
+`;` steps to the next frame, next to YouTube's native `,` for the previous one.
+The native `.` needs Shift on AZERTY, which is the speed-up, so `;` (the same key,
+unshifted) replays a `.` to YouTube. If YouTube ignores it, the video moves one
+frame forward assuming 30 fps.
+
 ### youtube-ad-skip
 
 Skips an in-player ad by reloading the current video where it left off, instead
@@ -85,6 +91,13 @@ already 480p, and storing that would lock the drop in. The level that was
 actually playing becomes the selected one, so Auto does not stay on Auto.
 Banners (masthead, side panel, product shelf) are hidden. Shorts are left
 alone. An ad before the video has had a quality yet has nothing to restore.
+
+### youtube-no-hotkey-help
+
+Keeps YouTube's keyboard shortcuts dialog from opening. On French AZERTY it
+fires on `Shift`+`:` and `Shift`+`!`, the same keys that type `/` (search) and
+`8` (seek to 80%), so the keystrokes are left alone and the dialog is closed the
+moment it opens.
 
 ### riot-fb-oauth-auto, riot-google-oauth-auto
 

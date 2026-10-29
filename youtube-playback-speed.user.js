@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YouTube Playback Speed
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.0.1
-// @description  Shift+. speeds up the video, Shift+? slows it down (overrides YouTube's ? help)
+// @version      1.1.0
+// @description  Shift+. speeds up the video, Shift+? slows it down (overrides YouTube's ? help), ; steps to the next frame
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
 // @run-at       document-start
@@ -43,6 +43,34 @@
     if (e.key === '.' || e.key === '>') return 1;
     if (e.key === '?' || e.key === '<') return -1;
     return null;
+  }
+
+  // `.` is YouTube's next-frame key, but on French AZERTY it needs Shift, which
+  // is the speed-up above. `;` sits unshifted on that same key, so it stands in
+  // for `.`, next to the native `,` for the previous frame.
+  function isNextFrameKey(e) {
+    return e.key === ';' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+  }
+
+  // Assumed frame length, only used when YouTube ignores the replayed key.
+  const FALLBACK_FRAME = 1 / 30;
+
+  // Replaying the key keeps YouTube's own frame step, which knows the real
+  // frame rate.
+  function nextFrame(target) {
+    const video = videoEl();
+    const before = video?.currentTime;
+    const replay = new KeyboardEvent('keydown', {
+      key: '.', code: 'Period', bubbles: true, cancelable: true, composed: true,
+    });
+    // keyCode is not part of KeyboardEventInit and would otherwise read 0.
+    Object.defineProperty(replay, 'keyCode', { value: 190 });
+    Object.defineProperty(replay, 'which', { value: 190 });
+    target.dispatchEvent(replay);
+    setTimeout(() => {
+      if (!video || !video.paused || video.currentTime !== before) return;
+      video.currentTime = Math.min(video.duration || Infinity, before + FALLBACK_FRAME);
+    }, 50);
   }
 
   function dismissHotkeyHelp() {
@@ -143,4 +171,12 @@
   window.addEventListener('keydown', (e) => onSpeedKey(e, true), capture);
   window.addEventListener('keypress', (e) => onSpeedKey(e, false), capture);
   window.addEventListener('keyup', (e) => onSpeedKey(e, false), capture);
+
+  window.addEventListener('keydown', (e) => {
+    if (!isNextFrameKey(e) || isTypingTarget(e.target) || !isVideoPage()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    nextFrame(e.target);
+  }, capture);
 })();

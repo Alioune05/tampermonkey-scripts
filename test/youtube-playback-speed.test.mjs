@@ -10,7 +10,7 @@ const fakeDocument = { body: { tagName: 'BODY' } };
 
 const api = load(
   FILE,
-  ['speedDirection', 'nearestIndex', 'isTypingTarget', 'DEFAULT_RATES'],
+  ['speedDirection', 'isNextFrameKey', 'nearestIndex', 'isTypingTarget', 'DEFAULT_RATES'],
   { document: fakeDocument },
 );
 
@@ -40,6 +40,19 @@ test('unrelated keys are left alone', () => {
   for (const k of ['a', 'k', 'Enter', ',', '/', 'ArrowRight']) {
     assert.equal(api.speedDirection(key(k)), null, `${k} should not change speed`);
   }
+});
+
+test('an unshifted ; steps to the next frame, and nothing else does', () => {
+  assert.ok(api.isNextFrameKey({ key: ';' }));
+  // Shift on that AZERTY key types '.', which is the speed-up.
+  assert.ok(!api.isNextFrameKey({ key: '.', shiftKey: true }));
+  assert.ok(!api.isNextFrameKey({ key: ';', shiftKey: true }));
+  assert.ok(!api.isNextFrameKey({ key: ';', metaKey: true }));
+  assert.ok(!api.isNextFrameKey({ key: ';', ctrlKey: true }));
+  assert.ok(!api.isNextFrameKey({ key: ';', altKey: true }));
+  // The replayed '.' must not loop back into the handler.
+  assert.ok(!api.isNextFrameKey({ key: '.' }));
+  assert.equal(api.speedDirection({ key: '.', shiftKey: false }), null);
 });
 
 test('nearestIndex snaps to the closest available rate', () => {
