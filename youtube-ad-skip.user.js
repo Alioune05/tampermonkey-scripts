@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Ad Skip
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.0.3
+// @version      1.0.4
 // @description  Skip in-player YouTube ads by reloading the video, without dropping quality to 480p
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -243,9 +243,17 @@
     }, RESTORE_EVERY_MS);
   }
 
-  // Played on from the target, or still short of it / somewhere else.
-  function offTarget(time, now) {
-    return now < time - POSITION_TOLERANCE_S || now > time + AHEAD_S;
+  function readRate(player) {
+    if (!player || typeof player.getPlaybackRate !== 'function') return 1;
+    const rate = player.getPlaybackRate();
+    return Number.isFinite(rate) && rate > 0 ? rate : 1;
+  }
+
+  // Played on from the target, or still short of it / somewhere else. The
+  // stable polls cover a wall-clock second, so at 2x the clock moves 2s: the
+  // window ahead has to grow with the rate or every check seeks back.
+  function offTarget(time, now, rate = 1) {
+    return now < time - POSITION_TOLERANCE_S || now > time + AHEAD_S * Math.max(1, rate);
   }
 
   // `start` opens on the keyframe before it, a few seconds early. While the
@@ -265,7 +273,7 @@
         && document.querySelector('.ad-showing') == null;
       if (!playing) {
         stable = 0;
-      } else if (offTarget(time, now)) {
+      } else if (offTarget(time, now, readRate(movie))) {
         stable = 0;
         if (typeof movie.seekTo === 'function') movie.seekTo(time, true);
       } else {

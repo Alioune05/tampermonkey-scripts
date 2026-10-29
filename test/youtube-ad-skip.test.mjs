@@ -24,6 +24,7 @@ const api = load(FILE, [
   'POSITION_TOLERANCE_S',
   'AHEAD_S',
   'offTarget',
+  'readRate',
 ]);
 
 test('only real quality levels are kept', () => {
@@ -134,6 +135,18 @@ test('the keyframe a reload opens on is off target, playing on from the target i
   assert.equal(api.offTarget(300.7, 300.7), false);
   assert.equal(api.offTarget(300.7, 301.5), false);
   assert.equal(api.offTarget(300.7, 340), true);
+});
+
+test('at 2x, a second of playing on from the target is still on target', () => {
+  // Four polls at 250ms of 2x playback: the clock is 2s+ past the target.
+  assert.equal(api.offTarget(300.7, 303.2), true);
+  assert.equal(api.offTarget(300.7, 303.2, 2), false);
+  assert.equal(api.offTarget(300.7, 296, 2), true);
+  assert.equal(api.offTarget(300.7, 340, 2), true);
+  assert.equal(api.offTarget(300.7, 302.5, 0.5), false);
+  assert.equal(api.readRate({ getPlaybackRate: () => 2 }), 2);
+  assert.equal(api.readRate({}), 1);
+  assert.equal(api.readRate(null), 1);
 });
 
 test('another video does not inherit the previous one\'s position', () => {
