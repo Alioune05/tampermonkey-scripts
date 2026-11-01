@@ -283,36 +283,175 @@ test('the SAPISIDHASH is the timestamp and the SHA-1 of "ts sapisid origin"', as
   );
 });
 
-// Stands in for YouTube: a batch holding a video listed in `refused` fails
-// whole, the way a deleted video fails the real request.
-function fakeInnertube(refused = []) {
-  const added = [];
+// Stands in for YouTube. Playlists live in memory and are served two entries
+// per page, wrapped the way the real responses nest them. A batch holding a
+// video listed in `refused` fails whole, the way a deleted video fails the real
+// request.
+function fakeYouTube({ refused = [], playlists = {}, stored = null, lengths = {} } = {}) {
+  let created = 0;
+  let nextSetId = 0;
+  const titles = {};
+  const entry = vid => ({ vid, setVideoId: `s${nextSetId++}` });
+  for (const id of Object.keys(playlists)) playlists[id] = playlists[id].map(entry);
+
+  const items = (id, from) => {
+    const page = playlists[id].slice(from, from + 2).map(e => ({
+      playlistVideoRenderer: { videoId: e.vid, setVideoId: e.setVideoId, lengthSeconds: String(lengths[e.vid] ?? '') },
+    }));
+    if (from + 2 < playlists[id].length) {
+      page.push({ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token: `${id}:${from + 2}` } } } });
+    }
+    return page;
+  };
+  // A suggestion: same renderer, but not an entry of the playlist.
+  const suggestion = { playlistVideoRenderer: { videoId: 'suggested' } };
+
+  const apply = (list, action) => {
+    if (action.action === 'ACTION_ADD_VIDEO') return list.concat(entry(action.addedVideoId));
+    if (action.action === 'ACTION_REMOVE_VIDEO') return list.filter(e => e.setVideoId !== action.setVideoId);
+    const moved = list.find(e => e.setVideoId === action.setVideoId);
+    const rest = list.filter(e => e !== moved);
+    const at = rest.findIndex(e => e.setVideoId === action.movedSetVideoIdPredecessor) + 1;
+    return [...rest.slice(0, at), moved, ...rest.slice(at)];
+  };
+
   const innertube = async (endpoint, body) => {
-    if (endpoint === 'playlist/create') return { playlistId: 'PLx' };
-    const vids = body.actions.map(a => a.addedVideoId);
-    if (vids.some(vid => refused.includes(vid))) return { status: 'STATUS_FAILED' };
-    added.push(...vids);
+    if (endpoint === 'playlist/create') {
+      const id = `PL${++created}`;
+      playlists[id] = [];
+      titles[id] = body.title;
+      return { playlistId: id };
+    }
+    if (endpoint === 'browse' && body.browseId) {
+      const id = body.browseId.slice(2);
+      if (!playlists[id]) return { alerts: [{ alertRenderer: { type: 'ERROR' } }] };
+      return { contents: { sectionListRenderer: { contents: [
+        { playlistVideoListRenderer: { contents: items(id, 0) } },
+        { shelf: { contents: [suggestion] } },
+      ] } } };
+    }
+    if (endpoint === 'browse') {
+      const [id, from] = body.continuation.split(':');
+      return { onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: items(id, Number(from)) } }] };
+    }
+    const list = playlists[body.playlistId];
+    if (!list) return { status: 'STATUS_FAILED' };
+    if (body.actions.some(a => refused.includes(a.addedVideoId))) return { status: 'STATUS_FAILED' };
+    playlists[body.playlistId] = body.actions.reduce(apply, list);
     return { status: 'STATUS_SUCCEEDED' };
   };
-  const exporter = load(FILE, ['PLAYLIST_TITLE', 'PLAYLIST_BATCH', 'addToPlaylist', 'exportPlaylist'], { innertube });
-  return { added, exportPlaylist: exporter.exportPlaylist };
+
+  const storage = fakeStorage(stored ? { yt_sorter_playlist: stored } : {});
+  const exporter = load(FILE, [
+    'PLAYLIST_KEY', 'PLAYLIST_TITLE', 'PLAYLIST_BATCH', 'PLAYLIST_MAX_PAGES',
+    'sortedItems', 'editPlaylist', 'addToPlaylist', 'findKey', 'readPlaylistPage', 'playlistEntries',
+    'createPlaylist', 'moveActions', 'sortPlaylist', 'exportPlaylist',
+  ], { innertube, ...storage });
+  const content = id => playlists[id].map(e => e.vid);
+  // The panel's own entries, sorted by these durations.
+  const store = durations => Object.fromEntries(
+    Object.entries(durations).map(([vid, duration]) => [vid, { vid, title: vid, duration }]),
+  );
+  const run = (options) => exporter.exportPlaylist({ order: 'asc', ...options }, () => {});
+  return { content, titles, storage, store, run, ...exporter };
 }
 
-test('the playlist gets every video, in order, across batches', async () => {
-  const { added, exportPlaylist } = fakeInnertube();
-  const vids = Array.from({ length: 120 }, (_, i) => `v${i}`);
+test('a new playlist gets every video, sorted, across batches, under the name given', async () => {
+  const yt = fakeYouTube();
+  const durations = Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`v${i}`, 120 - i]));
   const progress = [];
-  const result = await exportPlaylist(vids, done => progress.push(done));
-  assert.deepEqual(result, { playlistId: 'PLx', skipped: 0 });
-  assert.deepEqual(added, vids);
-  assert.deepEqual(progress, [50, 100, 120]);
+  const result = await yt.exportPlaylist(
+    { mode: 'new', title: 'Ce soir', store: yt.store(durations), order: 'asc' },
+    p => progress.push(p),
+  );
+  assert.deepEqual(result, { playlistId: 'PL1', added: 120, skipped: 0, recreated: false, sorted: true });
+  assert.deepEqual(yt.content('PL1'), Object.keys(durations).reverse());
+  assert.deepEqual(progress, ['Ajout 50/120', 'Ajout 100/120', 'Ajout 120/120']);
+  assert.equal(yt.titles.PL1, 'Ce soir');
+  assert.equal(yt.storage.values.yt_sorter_playlist, 'PL1', 'remembered for next time');
+});
+
+test('a new playlist without a name gets the default one', async () => {
+  const yt = fakeYouTube();
+  await yt.run({ mode: 'new', title: '', store: yt.store({ a: 1 }) });
+  assert.equal(yt.titles.PL1, 'YouTube Tab Sorter');
 });
 
 test('a refused video only costs itself, not its batch', async () => {
-  const { added, exportPlaylist } = fakeInnertube(['b']);
-  const result = await exportPlaylist(['a', 'b', 'c'], () => {});
+  const yt = fakeYouTube({ refused: ['b'] });
+  const result = await yt.run({ mode: 'new', store: yt.store({ a: 1, b: 2, c: 3 }) });
   assert.equal(result.skipped, 1);
-  assert.deepEqual(added, ['a', 'c']);
+  assert.deepEqual(yt.content('PL1'), ['a', 'c']);
+});
+
+test('the playlist is read across pages, without the suggestions', async () => {
+  const yt = fakeYouTube({ playlists: { OLD: ['a', 'b', 'c', 'd', 'e'] }, lengths: { c: 42 } });
+  const entries = await yt.playlistEntries('OLD');
+  assert.deepEqual(entries.map(e => e.vid), ['a', 'b', 'c', 'd', 'e']);
+  assert.equal(entries[2].duration, 42);
+  assert.equal(entries[0].duration, null);
+  assert.equal(await yt.playlistEntries('GONE'), null);
+});
+
+test('merging adds the missing videos, then sorts the whole playlist by duration', async () => {
+  // x and y are only in the playlist: their length comes from YouTube.
+  const yt = fakeYouTube({ playlists: { OLD: ['x', 'a', 'y'] }, lengths: { x: 300, y: 50 } });
+  const result = await yt.run({ mode: 'merge', playlistId: 'OLD', store: yt.store({ a: 100, b: 10, c: 400 }) });
+  assert.deepEqual(result, { playlistId: 'OLD', added: 2, skipped: 0, recreated: false, sorted: true });
+  assert.deepEqual(yt.content('OLD'), ['b', 'y', 'a', 'x', 'c']);
+});
+
+test('merging follows the panel order when it is longest first', async () => {
+  const yt = fakeYouTube({ playlists: { OLD: ['x'] }, lengths: { x: 300 } });
+  await yt.run({ mode: 'merge', playlistId: 'OLD', store: yt.store({ a: 100, c: 400 }), order: 'desc' });
+  assert.deepEqual(yt.content('OLD'), ['c', 'x', 'a']);
+});
+
+test('a move chain reaches any order and skips one already in place', () => {
+  const yt = fakeYouTube();
+  assert.deepEqual(yt.moveActions(['a', 'b'], ['a', 'b']), []);
+  assert.deepEqual(yt.moveActions(['a', 'b', 'c'], ['c', 'a', 'b']), [
+    { action: 'ACTION_MOVE_VIDEO_AFTER', setVideoId: 'a', movedSetVideoIdPredecessor: 'c' },
+    { action: 'ACTION_MOVE_VIDEO_AFTER', setVideoId: 'b', movedSetVideoIdPredecessor: 'a' },
+  ]);
+});
+
+test('overwriting replaces the whole content of the same playlist', async () => {
+  const yt = fakeYouTube({ playlists: { OLD: ['x', 'a', 'y'] } });
+  const result = await yt.run({ mode: 'overwrite', playlistId: 'OLD', store: yt.store({ a: 2, b: 1 }) });
+  assert.equal(result.playlistId, 'OLD');
+  assert.deepEqual(yt.content('OLD'), ['b', 'a']);
+});
+
+test('a separate playlist leaves the old one alone and becomes the remembered one', async () => {
+  const yt = fakeYouTube({ playlists: { OLD: ['x'] }, stored: 'OLD' });
+  const result = await yt.run({ mode: 'new', store: yt.store({ a: 1 }) });
+  assert.equal(result.playlistId, 'PL1');
+  assert.deepEqual(yt.content('OLD'), ['x']);
+  assert.equal(yt.storage.values.yt_sorter_playlist, 'PL1');
+});
+
+test('a playlist deleted on YouTube is recreated instead of failing', async () => {
+  const yt = fakeYouTube();
+  const result = await yt.run({ mode: 'merge', playlistId: 'GONE', store: yt.store({ a: 1, b: 2 }) });
+  assert.deepEqual(result, { playlistId: 'PL1', added: 2, skipped: 0, recreated: true, sorted: true });
+  assert.deepEqual(yt.content('PL1'), ['a', 'b']);
+});
+
+test('the account playlists are read from both shapes of the save dialog', () => {
+  const { readPlaylistOptions } = load(FILE, ['findKey', 'textOf', 'readPlaylistOptions']);
+  const res = { contents: [{ addToPlaylistRenderer: { playlists: [
+    { playlistAddToOptionRenderer: { playlistId: 'WL', title: { simpleText: 'À regarder plus tard' } } },
+    { playlistAddToOptionRenderer: { playlistId: 'PLa', title: { runs: [{ text: 'Mu' }, { text: 'sique' }] } } },
+  ] } }, { listItemViewModel: {
+    title: { content: 'Sport' },
+    rendererContext: { commandContext: { onTap: { innertubeCommand: { playlistEditEndpoint: { playlistId: 'PLb' } } } } },
+  } }] };
+  assert.deepEqual([...readPlaylistOptions(res)], [
+    ['WL', 'À regarder plus tard'],
+    ['PLa', 'Musique'],
+    ['PLb', 'Sport'],
+  ]);
 });
 
 test('the page config is read back from the inline script that sets it', () => {

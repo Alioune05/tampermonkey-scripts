@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.10.2
+// @version      1.11.0
 // @description  Track and sort your YouTube videos by duration via a floating panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -129,6 +129,7 @@
   const CURSOR_KEY   = 'yt_sorter_cursor';
   const SYNC_KEY     = 'yt_sorter_sync';
   const FINISHED_KEY = 'yt_sorter_finished';
+  const PLAYLIST_KEY = 'yt_sorter_playlist';
 
   function loadStore() {
     try { return JSON.parse(GM_getValue(STORE_KEY, '{}')); } catch (_) { return {}; }
@@ -825,7 +826,7 @@
   // The public Data API needs an OAuth app, so this goes through the private API
   // the site itself calls, signed in the same way: the session cookies, plus a
   // SAPISIDHASH derived from one of them. Undocumented, so it can break.
-  const PLAYLIST_TITLE = 'Tab Sorter Playlist';
+  const PLAYLIST_TITLE = 'YouTube Tab Sorter';
   const PLAYLIST_BATCH = 50;
 
   // The script can run in an isolated world where the page's `ytcfg` object is
@@ -895,34 +896,178 @@
     return res.json();
   }
 
-  async function addToPlaylist(playlistId, vids) {
+  // 5000 videos, YouTube's own cap, at 100 per page.
+  const PLAYLIST_MAX_PAGES = 50;
+
+  async function editPlaylist(playlistId, actions) {
     try {
-      const res = await innertube('browse/edit_playlist', {
-        playlistId,
-        actions: vids.map(addedVideoId => ({ action: 'ACTION_ADD_VIDEO', addedVideoId })),
-      });
+      const res = await innertube('browse/edit_playlist', { playlistId, actions });
       return res?.status === 'STATUS_SUCCEEDED';
     } catch (_) { return false; }
   }
 
+  function addToPlaylist(playlistId, vids) {
+    return editPlaylist(playlistId, vids.map(addedVideoId => ({ action: 'ACTION_ADD_VIDEO', addedVideoId })));
+  }
+
+  function findKey(node, key) {
+    if (!node || typeof node !== 'object') return undefined;
+    if (node[key] !== undefined) return node[key];
+    for (const value of Object.values(node)) {
+      const found = findKey(value, key);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+
+  function textOf(text) {
+    if (typeof text === 'string') return text;
+    return text?.simpleText ?? text?.content ?? text?.runs?.map(r => r.text).join('') ?? '';
+  }
+
+  // The layout of these responses keeps moving, so the list is found by shape:
+  // an array of playlistVideoRenderer, ended by the continuation to the next
+  // page. Suggestions on the same page carry no setVideoId, which is what
+  // tells them apart from the playlist's own entries.
+  function readPlaylistPage(node, page = { entries: [], token: null, error: false }) {
+    if (!node || typeof node !== 'object') return page;
+    if (node.alertRenderer?.type === 'ERROR') page.error = true;
+    if (Array.isArray(node) && node.some(item => item?.playlistVideoRenderer)) {
+      for (const item of node) {
+        const video = item?.playlistVideoRenderer;
+        if (video?.videoId && video.setVideoId) {
+          page.entries.push({
+            vid: video.videoId,
+            setVideoId: video.setVideoId,
+            duration: parseInt(video.lengthSeconds, 10) || null,
+          });
+        }
+        if (item?.continuationItemRenderer) {
+          page.token = findKey(item.continuationItemRenderer, 'continuationCommand')?.token || page.token;
+        }
+      }
+    }
+    for (const value of Object.values(node)) readPlaylistPage(value, page);
+    return page;
+  }
+
+  // Null when the playlist can't be read, deleted on YouTube most of the time.
+  async function playlistEntries(playlistId) {
+    const entries = [];
+    try {
+      let res = await innertube('browse', { browseId: `VL${playlistId}` });
+      for (let pages = 0; pages < PLAYLIST_MAX_PAGES; pages++) {
+        const page = readPlaylistPage(res);
+        if (page.error) return null;
+        entries.push(...page.entries);
+        if (!page.token) break;
+        res = await innertube('browse', { continuation: page.token });
+      }
+    } catch (_) { return null; }
+    return entries;
+  }
+
+  // The "Save to playlist" dialog, which lists the playlists of the account that
+  // can be added to. Read in both the old renderer and the view model that is
+  // replacing it.
+  function readPlaylistOptions(node, found = new Map()) {
+    if (!node || typeof node !== 'object') return found;
+    const option = node.playlistAddToOptionRenderer;
+    if (option?.playlistId) found.set(option.playlistId, textOf(option.title));
+    const item = node.listItemViewModel;
+    const editId = item && findKey(item, 'playlistEditEndpoint')?.playlistId;
+    if (editId) found.set(editId, textOf(item.title));
+    for (const value of Object.values(node)) readPlaylistOptions(value, found);
+    return found;
+  }
+
+  // The dialog is asked about one video, any of them: only the list matters.
+  async function userPlaylists(sampleVid) {
+    const res = await innertube('playlist/get_add_to_playlist', { videoIds: [sampleVid] });
+    return Array.from(readPlaylistOptions(res), ([id, title]) => ({ id, title: title || id }));
+  }
+
+  async function createPlaylist(title) {
+    const created = await innertube('playlist/create', { title: title || PLAYLIST_TITLE, privacyStatus: 'PRIVATE' });
+    if (!created?.playlistId) throw new Error('YouTube n\'a pas renvoyé de playlist.');
+    return created.playlistId;
+  }
+
+  // Moving every entry right after the one that should precede it leaves the
+  // first one where it is and chains all the others behind it, which is the
+  // target order without ever needing a move to the top.
+  function moveActions(current, target) {
+    if (current.length === target.length && current.every((setVideoId, i) => setVideoId === target[i])) return [];
+    return target.slice(1).map((setVideoId, i) => ({
+      action: 'ACTION_MOVE_VIDEO_AFTER',
+      setVideoId,
+      movedSetVideoIdPredecessor: target[i],
+    }));
+  }
+
+  // Entries that are not in the list are sorted on the length YouTube reports
+  // for them. They can't be told apart from Shorts, so they sort as videos.
+  async function sortPlaylist(playlistId, store, order, onProgress) {
+    const entries = await playlistEntries(playlistId);
+    if (!entries) return false;
+    const items = entries.map(e => ({
+      ...store[e.vid],
+      duration: store[e.vid]?.duration ?? e.duration,
+      setVideoId: e.setVideoId,
+    }));
+    const actions = moveActions(entries.map(e => e.setVideoId), sortedItems(items, order).map(v => v.setVideoId));
+    for (let i = 0; i < actions.length; i += PLAYLIST_BATCH) {
+      onProgress(`Tri ${i}/${actions.length}`);
+      if (!(await editPlaylist(playlistId, actions.slice(i, i + PLAYLIST_BATCH)))) return false;
+    }
+    return true;
+  }
+
+  // `mode` is 'new' (create a playlist named `title`), 'merge' (add what
+  // `playlistId` lacks, then sort the whole of it) or 'overwrite' (replace its
+  // content). The last two create a new playlist when that one is gone. The
+  // playlist written to is remembered, to be offered first next time.
+  //
   // One deleted or private video fails its whole batch, so a failed batch is
   // replayed one video at a time to keep the others.
-  async function exportPlaylist(vids, onProgress) {
-    const created = await innertube('playlist/create', { title: PLAYLIST_TITLE, privacyStatus: 'PRIVATE' });
-    const playlistId = created?.playlistId;
-    if (!playlistId) throw new Error('YouTube n\'a pas renvoyé de playlist.');
+  async function exportPlaylist({ mode, playlistId, title, store, order }, onProgress) {
+    const vids = sortedItems(store, order).map(v => v.vid);
+    let existing = [];
+    let recreated = false;
+    if (mode !== 'new') {
+      existing = await playlistEntries(playlistId);
+      if (!existing) { existing = []; recreated = true; }
+    }
+    if (mode === 'new' || recreated) playlistId = await createPlaylist(title);
+    GM_setValue(PLAYLIST_KEY, playlistId);
+
+    let toAdd = vids;
+    if (mode === 'overwrite') {
+      const setIds = existing.map(e => e.setVideoId);
+      for (let i = 0; i < setIds.length; i += PLAYLIST_BATCH) {
+        const actions = setIds.slice(i, i + PLAYLIST_BATCH).map(setVideoId => ({ action: 'ACTION_REMOVE_VIDEO', setVideoId }));
+        if (!(await editPlaylist(playlistId, actions))) throw new Error('impossible de vider la playlist.');
+      }
+    } else {
+      const present = new Set(existing.map(e => e.vid));
+      toAdd = vids.filter(vid => !present.has(vid));
+    }
 
     let skipped = 0;
-    for (let i = 0; i < vids.length; i += PLAYLIST_BATCH) {
-      const batch = vids.slice(i, i + PLAYLIST_BATCH);
+    for (let i = 0; i < toAdd.length; i += PLAYLIST_BATCH) {
+      const batch = toAdd.slice(i, i + PLAYLIST_BATCH);
       if (!(await addToPlaylist(playlistId, batch))) {
         for (const vid of batch) {
           if (!(await addToPlaylist(playlistId, [vid]))) skipped++;
         }
       }
-      onProgress(Math.min(i + PLAYLIST_BATCH, vids.length));
+      onProgress(`Ajout ${Math.min(i + PLAYLIST_BATCH, toAdd.length)}/${toAdd.length}`);
     }
-    return { playlistId, skipped };
+
+    const sorted = mode === 'merge' && existing.length > 0
+      ? await sortPlaylist(playlistId, store, order, onProgress)
+      : true;
+    return { playlistId, added: toAdd.length - skipped, skipped, recreated, sorted };
   }
 
   // ---------------------------------------------------------------------------
@@ -1082,7 +1227,7 @@
     btnSkipKeep.title = 'Suivante, garder dans la liste (Ctrl+N)';
     btnSkipKeep.appendChild(makeSvgIcon('M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z'));
 
-    const PLAYLIST_BTN_TITLE = `Créer la playlist « ${PLAYLIST_TITLE} »`;
+    const PLAYLIST_BTN_TITLE = 'Envoyer la liste dans une playlist YouTube';
     const btnPlaylist = document.createElement('button');
     btnPlaylist.setAttribute('style', iconBtnStyle(false));
     btnPlaylist.title = PLAYLIST_BTN_TITLE;
@@ -1120,6 +1265,99 @@
     controls.appendChild(btnSkipRemove);
     controls.appendChild(btnSkipKeep);
 
+    // Opened by the playlist button: pick one of the account's playlists to
+    // merge into or overwrite, or name a new one.
+    const playlistDialog = document.createElement('div');
+    playlistDialog.setAttribute('style', 'display:none; flex-direction:column; gap:6px; padding:0 14px 10px; font-size:12px; color:#aaa;');
+
+    const fieldStyle = `box-sizing:border-box; flex:1; min-width:0; padding:6px 8px; border-radius:6px;
+      background:#1a1a1a; color:#f1f1f1; border:1px solid #333; font-size:12px; outline:none;`;
+    const choiceBtnStyle = `all:unset; box-sizing:border-box; padding:6px 10px; border-radius:6px; cursor:pointer;
+      background:#1e1e1e; color:#f1f1f1; font-size:12px; white-space:nowrap;`;
+
+    function makeRow(...children) {
+      const row = document.createElement('div');
+      row.setAttribute('style', 'display:flex; align-items:center; gap:6px;');
+      row.append(...children);
+      return row;
+    }
+
+    function makeChoice(label, title, onClick) {
+      const choice = document.createElement('button');
+      choice.setAttribute('style', choiceBtnStyle);
+      choice.textContent = label;
+      choice.title = title;
+      choice.addEventListener('mouseover', () => { choice.style.background = '#333'; });
+      choice.addEventListener('mouseout',  () => { choice.style.background = '#1e1e1e'; });
+      choice.addEventListener('click', onClick);
+      return choice;
+    }
+
+    const playlistSelect = document.createElement('select');
+    playlistSelect.setAttribute('style', fieldStyle);
+    const closeDialog = () => { playlistDialog.style.display = 'none'; };
+
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.placeholder = PLAYLIST_TITLE;
+    nameInput.setAttribute('style', fieldStyle);
+    nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') runExport('new'); });
+
+    const newRow = makeRow(nameInput, makeChoice('Créer', 'Créer la playlist avec la liste', () => runExport('new')));
+    const existingRow = makeRow(
+      makeChoice('Fusionner', 'Ajouter les vidéos qui n\'y sont pas encore, puis trier toute la playlist par durée', () => runExport('merge')),
+      makeChoice('Écraser', 'Remplacer tout son contenu par la liste', () => runExport('overwrite')),
+    );
+    const dialogStatus = document.createElement('div');
+    dialogStatus.setAttribute('style', 'font-size:11px; color:#888;');
+
+    playlistDialog.append(
+      makeRow(playlistSelect, makeChoice('✕', 'Annuler', closeDialog)),
+      newRow,
+      existingRow,
+      dialogStatus,
+    );
+
+    function refreshDialogMode() {
+      const isNew = playlistSelect.value === '';
+      newRow.style.display = isNew ? 'flex' : 'none';
+      existingRow.style.display = isNew ? 'none' : 'flex';
+    }
+    playlistSelect.addEventListener('change', refreshDialogMode);
+
+    function addOption(value, label) {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = label;
+      playlistSelect.appendChild(option);
+    }
+
+    // Reopening while the previous load is still in flight must not list the
+    // playlists twice.
+    let dialogRun = 0;
+
+    async function openPlaylistDialog() {
+      const run = ++dialogRun;
+      playlistDialog.style.display = 'flex';
+      playlistSelect.replaceChildren();
+      addOption('', '+ Nouvelle playlist');
+      nameInput.value = PLAYLIST_TITLE;
+      dialogStatus.textContent = 'Chargement de tes playlists…';
+      refreshDialogMode();
+      try {
+        const playlists = await userPlaylists(Object.keys(loadStore())[0]);
+        if (run !== dialogRun) return;
+        for (const p of playlists) addOption(p.id, p.title);
+        const last = GM_getValue(PLAYLIST_KEY, null);
+        if (playlists.some(p => p.id === last)) playlistSelect.value = last;
+        dialogStatus.textContent = playlists.length === 0 ? 'Aucune playlist trouvée sur le compte.' : '';
+      } catch (err) {
+        if (run !== dialogRun) return;
+        dialogStatus.textContent = `Playlists indisponibles : ${err.message}`;
+      }
+      refreshDialogMode();
+    }
+
     // Search bar
     const searchRow = document.createElement('div');
     searchRow.setAttribute('style', 'padding:0 14px 10px;');
@@ -1138,6 +1376,7 @@
     // Assemble
     panel.appendChild(header);
     panel.appendChild(controls);
+    panel.appendChild(playlistDialog);
     panel.appendChild(searchRow);
     panel.appendChild(listEl);
 
@@ -1322,30 +1561,49 @@
 
     // Takes the whole list in panel order, whatever the search box hides.
     let exporting = false;
-    btnPlaylist.addEventListener('click', async () => {
+
+    btnPlaylist.addEventListener('click', () => {
+      if (exporting || Object.keys(loadStore()).length === 0) return;
+      if (playlistDialog.style.display === 'none') openPlaylistDialog();
+      else closeDialog();
+    });
+
+    async function runExport(mode) {
       if (exporting) return;
-      const vids = sortedItems(loadStore(), order).map(v => v.vid);
-      if (vids.length === 0) return;
-      if (!confirm(`Créer la playlist « ${PLAYLIST_TITLE} » avec ${vids.length} vidéos ?`)) return;
+      const store = loadStore();
+      const count = Object.keys(store).length;
+      if (count === 0) return;
+      const target = playlistSelect.selectedOptions[0]?.textContent || '';
+      if (mode === 'overwrite' && !confirm(`Remplacer tout le contenu de « ${target} » par les ${count} vidéos de la liste ?`)) return;
+      closeDialog();
 
       exporting = true;
       const svg = btnPlaylist.querySelector('svg');
       if (svg) svg.style.animation = 'yts-spin 0.8s linear infinite';
       try {
-        const { playlistId, skipped } = await exportPlaylist(vids, (done) => {
-          btnPlaylist.title = `Playlist ${done}/${vids.length}`;
-        });
+        const { playlistId, added, skipped, recreated, sorted } = await exportPlaylist({
+          mode,
+          playlistId: playlistSelect.value,
+          title: nameInput.value.trim(),
+          store,
+          order,
+        }, (progress) => { btnPlaylist.title = progress; });
         // window.open would be popup-blocked this long after the click.
         GM_openInTab(`https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}`, { active: true });
-        if (skipped > 0) alert(`${skipped} vidéo(s) n'ont pas pu être ajoutées (supprimées ou privées ?).`);
+        const notes = [];
+        if (recreated) notes.push(`« ${target} » est introuvable, une nouvelle playlist a été créée.`);
+        if (mode === 'merge' && !recreated && added === 0 && skipped === 0) notes.push('Aucune vidéo à ajouter.');
+        if (skipped > 0) notes.push(`${skipped} vidéo(s) n'ont pas pu être ajoutées (supprimées ou privées ?).`);
+        if (!sorted) notes.push('Les vidéos ont été ajoutées, mais la playlist n\'a pas pu être triée.');
+        if (notes.length > 0) alert(notes.join('\n'));
       } catch (err) {
-        alert(`La playlist n'a pas pu être créée : ${err.message}`);
+        alert(`La playlist n'a pas pu être mise à jour : ${err.message}`);
       } finally {
         exporting = false;
         if (svg) svg.style.animation = '';
         btnPlaylist.title = PLAYLIST_BTN_TITLE;
       }
-    });
+    }
 
     btnAutoplay.addEventListener('click', () => {
       GM_setValue(AUTOPLAY_KEY, !GM_getValue(AUTOPLAY_KEY, true));

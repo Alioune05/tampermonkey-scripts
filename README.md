@@ -64,9 +64,13 @@ it was already watched and is deliberately left out, red when it is neither, gra
 off a video page. Set `DEBUG = true` near the top
 of the file to see why a heuristic (autoplay, ad detection, a fetch) declined.
 
-The playlist button copies the whole list, in panel order, into a new private
-playlist named "Tab Sorter Playlist" on the signed-in account, then opens it in a
-new tab. It goes through YouTube's private API (the one the site calls itself),
+The playlist button sends the whole list, in panel order, to a playlist of the
+signed-in account, then opens it in a new tab. It lists the account's playlists
+(the last one used comes first) and offers to merge into one (add the videos it
+lacks, keep the rest, then sort the whole playlist by duration the way the panel
+is sorted), overwrite one (replace its content), or create a new private one,
+named "YouTube Tab Sorter" unless renamed in the field. A playlist deleted in the
+meantime is recreated. It goes through YouTube's private API (the one the site calls itself),
 since the public Data API needs an OAuth app, so a change on YouTube's side can
 break it. Videos YouTube refuses (deleted, private) are skipped and counted.
 
