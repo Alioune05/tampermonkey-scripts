@@ -12,6 +12,7 @@ With [Tampermonkey](https://www.tampermonkey.net/) installed, open the raw link 
 a script and confirm the install prompt:
 
 - [youtube-tab-sorter.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-tab-sorter.user.js)
+- [youtube-playlist-sorter.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-playlist-sorter.user.js)
 - [youtube-playback-speed.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-playback-speed.user.js)
 - [youtube-ad-skip.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-ad-skip.user.js)
 - [youtube-no-hotkey-help.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-no-hotkey-help.user.js)
@@ -73,6 +74,16 @@ named "YouTube Tab Sorter" unless renamed in the field. A playlist deleted in th
 meantime is recreated. It goes through YouTube's private API (the one the site calls itself),
 since the public Data API needs an OAuth app, so a change on YouTube's side can
 break it. Videos YouTube refuses (deleted, private) are skipped and counted.
+
+### youtube-playlist-sorter
+
+On a playlist page, a bar in the bottom-right corner sorts the playlist by video
+duration, shortest first unless switched to longest first. The playlist itself is
+reordered on the account, through the same private API as the tab sorter's
+export, so it only works on a playlist you own (Watch Later included). Deleted
+and private videos have no length and go to the end; equal lengths keep their
+order. Each entry is moved right after the one that should precede it, skipping
+the moves that change nothing, so re-sorting a nearly sorted playlist is cheap.
 
 ### youtube-playback-speed
 
