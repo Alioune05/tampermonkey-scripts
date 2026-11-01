@@ -9,6 +9,7 @@ const userscriptGlobals = {
   GM_addValueChangeListener: 'readonly',
   GM_xmlhttpRequest: 'readonly',
   GM_openInTab: 'readonly',
+  GM_addElement: 'readonly',
   GM_info: 'readonly',
   unsafeWindow: 'readonly',
 };

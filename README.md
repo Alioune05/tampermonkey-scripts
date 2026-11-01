@@ -53,6 +53,13 @@ on such a video puts it back in the list, and "Vider la liste" forgets them all.
 the next video starts half a second before the end, so the post-roll ad YouTube
 plays once a video is over never gets a chance to show.
 
+Moving to another video goes through YouTube's own router, the way its autoplay
+does, so the page is not reloaded and fullscreen survives (a browser never lets a
+page go back to fullscreen without a click). The router reads the details of a
+`yt-navigate` event that a userscript's isolated world can't hand over, so a tiny
+script injected into the page fires it. A real link click, then a plain reload,
+remain as fallbacks.
+
 Moving on to the next video does not rely on the media element's `ended` event
 alone: seeking to the last frame with the arrow keys often does not fire it, and a
 post-roll ad swallows it (the event belongs to the ad, and nothing fires again

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.11.0
+// @version      1.12.0
 // @description  Track and sort your YouTube videos by duration via a floating panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -10,6 +10,7 @@
 // @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
 // @grant        GM_openInTab
+// @grant        GM_addElement
 // @grant        unsafeWindow
 // @connect      www.youtube.com
 // @run-at       document-idle
@@ -1651,17 +1652,45 @@
   // Navigation
   // ---------------------------------------------------------------------------
   // Assigning location.href reloads the whole page, which kills an in-flight
-  // sync. Clicking a real link inside ytd-app lets YouTube's router take it as
-  // an internal navigation and keep the script (and the sync) alive; when the
-  // router doesn't pick it up, the browser navigates for real, so the click
-  // can't end up doing nothing.
+  // sync and drops fullscreen, and no page may go back to fullscreen without a
+  // click. So YouTube's own router is asked first, the way its autoplay moves
+  // on, which keeps the player (and fullscreen) in place.
+  //
+  // The router listens for a `yt-navigate` event whose detail it reads, and a
+  // detail built in the userscript's isolated world reaches the page as null:
+  // that is why the event once sent from here was ignored. So the event is
+  // fired by a small script running in the page itself, handed the URL through
+  // a DOM attribute, the one thing both worlds see.
+  //
+  // When that doesn't move the page, a real link is clicked inside ytd-app, and
+  // when the router doesn't pick that up either, the browser navigates for
+  // real, so a navigation can't end up doing nothing.
   const SPA_NAV_TIMEOUT = 900;
+  const NAV_ATTR = 'data-yts-nav';
+  const NAV_READY_ATTR = 'data-yts-nav-ready';
 
-  function goToVideo(vid) {
-    const url = `/watch?v=${encodeURIComponent(vid)}`;
-    const app = document.querySelector('ytd-app');
-    if (!app) { location.href = url; return; }
-    const from = location.href;
+  function pageNavigator() {
+    document.addEventListener('yts-navigate', () => {
+      const url = document.documentElement.getAttribute('data-yts-nav');
+      const app = document.querySelector('ytd-app');
+      const videoId = url && new URL(url, location.origin).searchParams.get('v');
+      if (!app || !videoId) return;
+      const detail = {
+        endpoint: {
+          commandMetadata: { webCommandMetadata: { url, webPageType: 'WEB_PAGE_TYPE_WATCH', rootVe: 3832 } },
+          watchEndpoint: { videoId },
+        },
+      };
+      if (typeof app.fire === 'function') app.fire('yt-navigate', detail);
+      else app.dispatchEvent(new CustomEvent('yt-navigate', { bubbles: true, composed: true, detail }));
+    });
+    document.documentElement.setAttribute('data-yts-nav-ready', '');
+  }
+
+  // A page CSP that blocks the tag only leaves the fallbacks.
+  try { GM_addElement('script', { textContent: `(${pageNavigator})();` }); } catch (_) {}
+
+  function clickThrough(app, url, from) {
     const link = document.createElement('a');
     link.href = url;
     link.style.display = 'none';
@@ -1670,6 +1699,20 @@
     link.remove();
     // A URL that moved elsewhere means the user navigated meanwhile: leave it.
     setTimeout(() => { if (location.href === from) location.href = url; }, SPA_NAV_TIMEOUT);
+  }
+
+  function goToVideo(vid) {
+    const url = `/watch?v=${encodeURIComponent(vid)}`;
+    const app = document.querySelector('ytd-app');
+    if (!app) { location.href = url; return; }
+    const from = location.href;
+    const root = document.documentElement;
+    if (!root.hasAttribute(NAV_READY_ATTR)) { clickThrough(app, url, from); return; }
+    root.setAttribute(NAV_ATTR, url);
+    document.dispatchEvent(new Event('yts-navigate'));
+    setTimeout(() => {
+      if (location.href === from) { log('router ignored yt-navigate, clicking through'); clickThrough(app, url, from); }
+    }, SPA_NAV_TIMEOUT);
   }
 
   // ---------------------------------------------------------------------------

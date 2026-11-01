@@ -467,3 +467,25 @@ test('the page config is read back from the inline script that sets it', () => {
   assert.equal(scrapedConfig('DELEGATED_SESSION_ID'), 'a"b');
   assert.equal(scrapedConfig('INNERTUBE_API_KEY'), undefined);
 });
+
+test('the page-side navigator asks the router for the watch page in the attribute', () => {
+  const attrs = { 'data-yts-nav': '/watch?v=abc' };
+  const listeners = {};
+  const fired = [];
+  const document = {
+    documentElement: {
+      getAttribute: name => attrs[name] ?? null,
+      setAttribute: (name, value) => { attrs[name] = value; },
+    },
+    addEventListener: (type, fn) => { listeners[type] = fn; },
+    querySelector: () => ({ fire: (type, detail) => fired.push({ type, detail }) }),
+  };
+  const { pageNavigator } = load(FILE, ['pageNavigator'], { document, location: { origin: 'https://www.youtube.com' } });
+  pageNavigator();
+  assert.equal(attrs['data-yts-nav-ready'], '', 'tells the userscript it is there');
+  listeners['yts-navigate']();
+  assert.equal(fired.length, 1);
+  assert.equal(fired[0].type, 'yt-navigate');
+  assert.deepEqual(fired[0].detail.endpoint.watchEndpoint, { videoId: 'abc' });
+  assert.equal(fired[0].detail.endpoint.commandMetadata.webCommandMetadata.url, '/watch?v=abc');
+});
