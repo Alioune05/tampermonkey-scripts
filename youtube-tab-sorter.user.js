@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.10.1
+// @version      1.10.2
 // @description  Track and sort your YouTube videos by duration via a floating panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -10,6 +10,7 @@
 // @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
 // @grant        GM_openInTab
+// @grant        unsafeWindow
 // @connect      www.youtube.com
 // @run-at       document-idle
 // @noframes
@@ -827,8 +828,34 @@
   const PLAYLIST_TITLE = 'Tab Sorter Playlist';
   const PLAYLIST_BATCH = 50;
 
+  // The script can run in an isolated world where the page's `ytcfg` object is
+  // out of reach, but the inline <script> that fills it is still in the DOM.
   function pageConfig(key) {
-    try { return window.ytcfg?.get(key); } catch (_) { return undefined; }
+    try {
+      const value = (unsafeWindow.ytcfg || window.ytcfg)?.get(key);
+      if (value !== undefined) return value;
+    } catch (_) {}
+    return scrapedConfig(key);
+  }
+
+  function scrapedConfig(key) {
+    const pattern = new RegExp(`"${key}":("(?:[^"\\\\]|\\\\.)*"|\\d+)`);
+    for (const script of document.scripts) {
+      const match = script.textContent.match(pattern);
+      if (match) {
+        try { return JSON.parse(match[1]); } catch (_) {}
+      }
+    }
+    return undefined;
+  }
+
+  // The full context is a nested object a regex can't lift, but the client
+  // name and version are all the endpoint insists on.
+  function innertubeContext() {
+    const context = pageConfig('INNERTUBE_CONTEXT');
+    if (context) return context;
+    const clientVersion = pageConfig('INNERTUBE_CLIENT_VERSION');
+    return clientVersion ? { client: { clientName: 'WEB', clientVersion } } : null;
   }
 
   function readCookie(name) {
@@ -845,8 +872,9 @@
 
   async function innertube(endpoint, body) {
     const sapisid = readCookie('SAPISID') || readCookie('__Secure-3PAPISID');
-    const context = pageConfig('INNERTUBE_CONTEXT');
-    if (!sapisid || !context) throw new Error('connecte-toi à YouTube d\'abord.');
+    if (!sapisid) throw new Error('cookie de session introuvable, connecte-toi à YouTube.');
+    const context = innertubeContext();
+    if (!context) throw new Error('configuration de la page introuvable, recharge la page.');
     const origin = location.origin;
     const headers = {
       'Content-Type': 'application/json',
@@ -1058,7 +1086,7 @@
     const btnPlaylist = document.createElement('button');
     btnPlaylist.setAttribute('style', iconBtnStyle(false));
     btnPlaylist.title = PLAYLIST_BTN_TITLE;
-    btnPlaylist.appendChild(makeSvgIcon('M14 10H2v2h12v-2zm0-4H2v2h12V6zm4 8v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zM2 16h8v-2H2v2z'));
+    btnPlaylist.appendChild(makeSvgIcon('M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9h-4v4h-2v-4H9V9h4V5h2v4h4v2z'));
 
     const btnClear = document.createElement('button');
     btnClear.setAttribute('style', iconBtnStyle(false));
@@ -1078,9 +1106,11 @@
     }
     paintAutoplay();
 
+    // The list on the left, playback on the right.
     controls.appendChild(btnSort);
+    controls.appendChild(btnPlaylist);
+    controls.appendChild(btnClear);
 
-    // Spacer
     const spacer = document.createElement('div');
     spacer.setAttribute('style', 'flex:1;');
     controls.appendChild(spacer);
@@ -1089,8 +1119,6 @@
     controls.appendChild(btnPrev);
     controls.appendChild(btnSkipRemove);
     controls.appendChild(btnSkipKeep);
-    controls.appendChild(btnPlaylist);
-    controls.appendChild(btnClear);
 
     // Search bar
     const searchRow = document.createElement('div');

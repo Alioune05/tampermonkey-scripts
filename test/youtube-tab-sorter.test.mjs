@@ -314,3 +314,17 @@ test('a refused video only costs itself, not its batch', async () => {
   assert.equal(result.skipped, 1);
   assert.deepEqual(added, ['a', 'c']);
 });
+
+test('the page config is read back from the inline script that sets it', () => {
+  const document = {
+    scripts: [
+      { textContent: 'var x = 1;' },
+      { textContent: 'ytcfg.set({"INNERTUBE_CLIENT_VERSION":"2.20261030.01.00","SESSION_INDEX":0,"DELEGATED_SESSION_ID":"a\\"b"});' },
+    ],
+  };
+  const { scrapedConfig } = load(FILE, ['scrapedConfig'], { document });
+  assert.equal(scrapedConfig('INNERTUBE_CLIENT_VERSION'), '2.20261030.01.00');
+  assert.equal(scrapedConfig('SESSION_INDEX'), 0);
+  assert.equal(scrapedConfig('DELEGATED_SESSION_ID'), 'a"b');
+  assert.equal(scrapedConfig('INNERTUBE_API_KEY'), undefined);
+});
