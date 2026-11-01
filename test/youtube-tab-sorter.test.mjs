@@ -135,10 +135,10 @@ const nearEnd = load(FILE, [
   'clockDescribesVideo',
 ]);
 
-test('the outro window is five percent of the video, never under five seconds', () => {
-  assert.equal(nearEnd.nearEndWindow(600), 30);
-  assert.equal(nearEnd.nearEndWindow(3600), 180);
-  assert.equal(nearEnd.nearEndWindow(60), 5, 'a short video keeps the floor');
+test('the outro window is fifteen percent of the video, never under five seconds', () => {
+  assert.equal(nearEnd.nearEndWindow(600), 90);
+  assert.equal(nearEnd.nearEndWindow(3600), 540);
+  assert.equal(nearEnd.nearEndWindow(20), 5, 'a short video keeps the floor');
   // Live streams and a still-loading <video> fall back to the floor.
   assert.equal(nearEnd.nearEndWindow(Infinity), 5);
   assert.equal(nearEnd.nearEndWindow(NaN), 5);

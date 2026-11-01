@@ -44,7 +44,7 @@ otherwise take its video with it.
 | `Shift`+`P` | Previous video |
 | `Escape` | Close the panel |
 
-A video is dropped from the list once the last 5% of it is left to play (at
+A video is dropped from the list once the last 15% of it is left to play (at
 least five seconds), and is not tracked again if you reopen it within 10 minutes: that is the outro, and
 waiting for the end event misses every video left during the credits. The ids of
 the videos watched that way are kept aside for those 10 minutes. Clicking the blue dot

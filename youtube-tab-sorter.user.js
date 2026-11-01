@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.10.0
+// @version      1.10.1
 // @description  Track and sort your YouTube videos by duration via a floating panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -1443,7 +1443,7 @@
   // The outro grows with the video, hence a share of its length, with a floor
   // so a short video is not retired halfway through its last sentence.
   const NEAR_END_SECONDS = 5;
-  const NEAR_END_RATIO = 0.05;
+  const NEAR_END_RATIO = 0.15;
 
   // Infinity on a live stream must not make the whole stream "near the end".
   function nearEndWindow(mediaDuration) {
