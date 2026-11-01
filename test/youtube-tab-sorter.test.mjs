@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { load, fakeStorage } from './userscript.mjs';
 
 const FILE = 'youtube-tab-sorter.user.js';
@@ -271,4 +272,45 @@ test('an unknown video with no cursor starts at the end the caller asked for', (
 test('a corrupt cursor record is ignored instead of throwing', () => {
   const nav = navigation({ [CURSOR_KEY]: 'not json' });
   assert.equal(nav.readCursor('b', 'asc'), null);
+});
+
+test('the SAPISIDHASH is the timestamp and the SHA-1 of "ts sapisid origin"', async () => {
+  const { sapisidHash } = load(FILE, ['sapisidHash']);
+  const expected = createHash('sha1').update('1700000000 abc/DEF https://www.youtube.com').digest('hex');
+  assert.equal(
+    await sapisidHash('abc/DEF', 'https://www.youtube.com', 1700000000999),
+    `1700000000_${expected}`,
+  );
+});
+
+// Stands in for YouTube: a batch holding a video listed in `refused` fails
+// whole, the way a deleted video fails the real request.
+function fakeInnertube(refused = []) {
+  const added = [];
+  const innertube = async (endpoint, body) => {
+    if (endpoint === 'playlist/create') return { playlistId: 'PLx' };
+    const vids = body.actions.map(a => a.addedVideoId);
+    if (vids.some(vid => refused.includes(vid))) return { status: 'STATUS_FAILED' };
+    added.push(...vids);
+    return { status: 'STATUS_SUCCEEDED' };
+  };
+  const exporter = load(FILE, ['PLAYLIST_TITLE', 'PLAYLIST_BATCH', 'addToPlaylist', 'exportPlaylist'], { innertube });
+  return { added, exportPlaylist: exporter.exportPlaylist };
+}
+
+test('the playlist gets every video, in order, across batches', async () => {
+  const { added, exportPlaylist } = fakeInnertube();
+  const vids = Array.from({ length: 120 }, (_, i) => `v${i}`);
+  const progress = [];
+  const result = await exportPlaylist(vids, done => progress.push(done));
+  assert.deepEqual(result, { playlistId: 'PLx', skipped: 0 });
+  assert.deepEqual(added, vids);
+  assert.deepEqual(progress, [50, 100, 120]);
+});
+
+test('a refused video only costs itself, not its batch', async () => {
+  const { added, exportPlaylist } = fakeInnertube(['b']);
+  const result = await exportPlaylist(['a', 'b', 'c'], () => {});
+  assert.equal(result.skipped, 1);
+  assert.deepEqual(added, ['a', 'c']);
 });

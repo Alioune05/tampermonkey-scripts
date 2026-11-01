@@ -61,9 +61,14 @@ end, so a state left over from the previous video cannot skip the next one.
 
 The dot on the toggle button is green when the current video is tracked, blue when
 it was already watched and is deliberately left out, red when it is neither, gray
-off a video page. Shift-clicking the refresh button re-fetches
-every entry instead of only the incomplete ones. Set `DEBUG = true` near the top
+off a video page. Set `DEBUG = true` near the top
 of the file to see why a heuristic (autoplay, ad detection, a fetch) declined.
+
+The playlist button copies the whole list, in panel order, into a new private
+playlist named "Tab Sorter Playlist" on the signed-in account, then opens it in a
+new tab. It goes through YouTube's private API (the one the site calls itself),
+since the public Data API needs an OAuth app, so a change on YouTube's side can
+break it. Videos YouTube refuses (deleted, private) are skipped and counted.
 
 ### youtube-playback-speed
 

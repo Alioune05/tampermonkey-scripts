@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.9.0
+// @version      1.10.0
 // @description  Track and sort your YouTube videos by duration via a floating panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -9,6 +9,7 @@
 // @grant        GM_getValue
 // @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
+// @grant        GM_openInTab
 // @connect      www.youtube.com
 // @run-at       document-idle
 // @noframes
@@ -126,7 +127,6 @@
   const PANEL_KEY    = 'yt_sorter_panel_open';
   const CURSOR_KEY   = 'yt_sorter_cursor';
   const SYNC_KEY     = 'yt_sorter_sync';
-  const PAUSE_KEY    = 'yt_sorter_pause';
   const FINISHED_KEY = 'yt_sorter_finished';
 
   function loadStore() {
@@ -398,7 +398,6 @@
 
   const TAB_ID = Math.random().toString(36).slice(2);
 
-  let syncUiFn = null;   // set by buildUI, refreshes the sync button
   let syncState = null;  // this tab's copy of the queue, while it owns it
   let syncRunning = false;
   let claimingSync = false;
@@ -412,20 +411,8 @@
     } catch (_) { return null; }
   }
 
-  function syncProgress() {
-    const state = loadSync();
-    if (!state) return null;
-    return {
-      total: state.total,
-      done: state.total - state.pending.length,
-      failed: state.failed,
-      running: state.pending.length > 0,
-    };
-  }
-
   function writeSync() {
     GM_setValue(SYNC_KEY, JSON.stringify(syncState));
-    syncUiFn && syncUiFn();
   }
 
   // Another tab may have queued videos on top of ours; adopt them so its click
@@ -538,8 +525,8 @@
   }
 
   // Videos added without duration/title/channel are tagged `pending` and
-  // fetched automatically. Failed ones stay tagged `failed` until a manual
-  // refresh, so a 404 does not get retried on every page load.
+  // fetched automatically. Failed ones stay tagged `failed`, so a 404 does not
+  // get retried on every page load.
   let autoSyncTimer = null;
 
   // Decide first, write only if there is something to tag: this runs after every
@@ -832,6 +819,85 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Export to a YouTube playlist
+  // ---------------------------------------------------------------------------
+  // The public Data API needs an OAuth app, so this goes through the private API
+  // the site itself calls, signed in the same way: the session cookies, plus a
+  // SAPISIDHASH derived from one of them. Undocumented, so it can break.
+  const PLAYLIST_TITLE = 'Tab Sorter Playlist';
+  const PLAYLIST_BATCH = 50;
+
+  function pageConfig(key) {
+    try { return window.ytcfg?.get(key); } catch (_) { return undefined; }
+  }
+
+  function readCookie(name) {
+    const pair = document.cookie.split('; ').find(c => c.startsWith(`${name}=`));
+    return pair ? decodeURIComponent(pair.slice(name.length + 1)) : null;
+  }
+
+  async function sapisidHash(sapisid, origin, now = Date.now()) {
+    const ts = Math.floor(now / 1000);
+    const digest = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(`${ts} ${sapisid} ${origin}`));
+    const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+    return `${ts}_${hex}`;
+  }
+
+  async function innertube(endpoint, body) {
+    const sapisid = readCookie('SAPISID') || readCookie('__Secure-3PAPISID');
+    const context = pageConfig('INNERTUBE_CONTEXT');
+    if (!sapisid || !context) throw new Error('connecte-toi à YouTube d\'abord.');
+    const origin = location.origin;
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: `SAPISIDHASH ${await sapisidHash(sapisid, origin)}`,
+      'X-Origin': origin,
+      'X-Goog-AuthUser': String(pageConfig('SESSION_INDEX') ?? 0),
+    };
+    // Set when the session acts as a brand account.
+    const pageId = pageConfig('DELEGATED_SESSION_ID');
+    if (pageId) headers['X-Goog-PageId'] = pageId;
+    const res = await fetch(`/youtubei/v1/${endpoint}?prettyPrint=false`, {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: JSON.stringify({ context, ...body }),
+    });
+    if (!res.ok) throw new Error(`YouTube a répondu ${res.status} sur ${endpoint}.`);
+    return res.json();
+  }
+
+  async function addToPlaylist(playlistId, vids) {
+    try {
+      const res = await innertube('browse/edit_playlist', {
+        playlistId,
+        actions: vids.map(addedVideoId => ({ action: 'ACTION_ADD_VIDEO', addedVideoId })),
+      });
+      return res?.status === 'STATUS_SUCCEEDED';
+    } catch (_) { return false; }
+  }
+
+  // One deleted or private video fails its whole batch, so a failed batch is
+  // replayed one video at a time to keep the others.
+  async function exportPlaylist(vids, onProgress) {
+    const created = await innertube('playlist/create', { title: PLAYLIST_TITLE, privacyStatus: 'PRIVATE' });
+    const playlistId = created?.playlistId;
+    if (!playlistId) throw new Error('YouTube n\'a pas renvoyé de playlist.');
+
+    let skipped = 0;
+    for (let i = 0; i < vids.length; i += PLAYLIST_BATCH) {
+      const batch = vids.slice(i, i + PLAYLIST_BATCH);
+      if (!(await addToPlaylist(playlistId, batch))) {
+        for (const vid of batch) {
+          if (!(await addToPlaylist(playlistId, [vid]))) skipped++;
+        }
+      }
+      onProgress(Math.min(i + PLAYLIST_BATCH, vids.length));
+    }
+    return { playlistId, skipped };
+  }
+
+  // ---------------------------------------------------------------------------
   // Inline styles — immune to YouTube's CSS overrides
   // ---------------------------------------------------------------------------
   const Z = '2147483647';
@@ -970,11 +1036,6 @@
     btnSort.title = 'Plus courtes en premier';
     btnSort.appendChild(makeSvgIcon(ICON_ASC));
 
-    const btnPause = document.createElement('button');
-    btnPause.setAttribute('style', iconBtnStyle(false));
-    btnPause.title = 'Pause tous les onglets';
-    btnPause.appendChild(makeSvgIcon('M6 19h4V5H6v14zm8-14v14h4V5h-4z'));
-
     // Prev (Shift+P): go to the previous video without removing the current one
     const btnPrev = document.createElement('button');
     btnPrev.setAttribute('style', iconBtnStyle(false));
@@ -993,20 +1054,16 @@
     btnSkipKeep.title = 'Suivante, garder dans la liste (Ctrl+N)';
     btnSkipKeep.appendChild(makeSvgIcon('M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z'));
 
-    const btnRefresh = document.createElement('button');
-    btnRefresh.setAttribute('style', iconBtnStyle(false));
-    btnRefresh.title = 'Rafraîchir les durées';
-    btnRefresh.appendChild(makeSvgIcon('M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z'));
+    const PLAYLIST_BTN_TITLE = `Créer la playlist « ${PLAYLIST_TITLE} »`;
+    const btnPlaylist = document.createElement('button');
+    btnPlaylist.setAttribute('style', iconBtnStyle(false));
+    btnPlaylist.title = PLAYLIST_BTN_TITLE;
+    btnPlaylist.appendChild(makeSvgIcon('M14 10H2v2h12v-2zm0-4H2v2h12V6zm4 8v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zM2 16h8v-2H2v2z'));
 
     const btnClear = document.createElement('button');
     btnClear.setAttribute('style', iconBtnStyle(false));
     btnClear.title = 'Vider la liste';
     btnClear.appendChild(makeSvgIcon('M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z'));
-
-    const btnUpdate = document.createElement('button');
-    btnUpdate.setAttribute('style', iconBtnStyle(false));
-    btnUpdate.title = 'Mettre à jour le script';
-    btnUpdate.appendChild(makeSvgIcon('M5 20h14v-2H5v2zm7-18L5.33 9h4.84v4h3.66V9h4.84z'));
 
     const btnAutoplay = document.createElement('button');
     // Skip-next icon
@@ -1032,10 +1089,8 @@
     controls.appendChild(btnPrev);
     controls.appendChild(btnSkipRemove);
     controls.appendChild(btnSkipKeep);
-    controls.appendChild(btnPause);
-    controls.appendChild(btnRefresh);
+    controls.appendChild(btnPlaylist);
     controls.appendChild(btnClear);
-    controls.appendChild(btnUpdate);
 
     // Search bar
     const searchRow = document.createElement('div');
@@ -1237,44 +1292,31 @@
       if (next && next.vid !== vid) goToVideo(next.vid);
     });
 
-    btnPause.addEventListener('click', () => {
-      GM_setValue(PAUSE_KEY, Date.now());
-      document.querySelector('video')?.pause();
-    });
+    // Takes the whole list in panel order, whatever the search box hides.
+    let exporting = false;
+    btnPlaylist.addEventListener('click', async () => {
+      if (exporting) return;
+      const vids = sortedItems(loadStore(), order).map(v => v.vid);
+      if (vids.length === 0) return;
+      if (!confirm(`Créer la playlist « ${PLAYLIST_TITLE} » avec ${vids.length} vidéos ?`)) return;
 
-    const REFRESH_TITLE = 'Rafraîchir les durées (shift = tout re-télécharger)';
-    btnRefresh.title = REFRESH_TITLE;
-
-    // Reflects the shared queue, so the spinner and the counter survive a page
-    // load and show what another tab is fetching.
-    function updateRefreshUi() {
-      const svg = btnRefresh.querySelector('svg');
-      const progress = syncProgress();
-      if (progress && progress.running) {
-        if (svg) svg.style.animation = 'yts-spin 0.8s linear infinite';
-        btnRefresh.title = `Sync ${progress.done}/${progress.total}`;
-        return;
+      exporting = true;
+      const svg = btnPlaylist.querySelector('svg');
+      if (svg) svg.style.animation = 'yts-spin 0.8s linear infinite';
+      try {
+        const { playlistId, skipped } = await exportPlaylist(vids, (done) => {
+          btnPlaylist.title = `Playlist ${done}/${vids.length}`;
+        });
+        // window.open would be popup-blocked this long after the click.
+        GM_openInTab(`https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}`, { active: true });
+        if (skipped > 0) alert(`${skipped} vidéo(s) n'ont pas pu être ajoutées (supprimées ou privées ?).`);
+      } catch (err) {
+        alert(`La playlist n'a pas pu être créée : ${err.message}`);
+      } finally {
+        exporting = false;
+        if (svg) svg.style.animation = '';
+        btnPlaylist.title = PLAYLIST_BTN_TITLE;
       }
-      if (svg) svg.style.animation = '';
-      btnRefresh.title = progress && progress.failed
-        ? `${progress.failed} échec(s) : reclique pour réessayer`
-        : REFRESH_TITLE;
-    }
-
-    btnRefresh.addEventListener('click', (e) => {
-      const force = e.shiftKey;
-      const store = loadStore();
-      const vids = Object.keys(store).filter(vid => force || isIncomplete(store[vid]));
-      if (vids.length === 0) { renderList(); return; }
-
-      mutateStore(draft => {
-        for (const vid of vids) if (draft[vid]) draft[vid].sync = 'pending';
-      });
-      startSync(vids);
-    });
-
-    btnUpdate.addEventListener('click', () => {
-      window.open('https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-tab-sorter.user.js', '_blank');
     });
 
     btnAutoplay.addEventListener('click', () => {
@@ -1301,21 +1343,12 @@
     }, true);
 
     renderListFn = renderList;
-    syncUiFn = updateRefreshUi;
-    updateRefreshUi();
 
     // Restore panel state from the previous navigation
     panelOpen = GM_getValue(PANEL_KEY, false);
     applyPanelVisibility();
     renderList(true);
   }
-
-  // ---------------------------------------------------------------------------
-  // Listen for pause signal from any tab
-  // ---------------------------------------------------------------------------
-  GM_addValueChangeListener(PAUSE_KEY, () => {
-    document.querySelector('video')?.pause();
-  });
 
   // ---------------------------------------------------------------------------
   // Mirror what the tab running the sync writes, entry by entry
@@ -1326,10 +1359,6 @@
     requestRender();
     updateTotal();
     updateDot();
-  });
-
-  GM_addValueChangeListener(SYNC_KEY, (key, oldValue, newValue, remote) => {
-    if (remote) syncUiFn && syncUiFn();
   });
 
   // ---------------------------------------------------------------------------

@@ -22,7 +22,7 @@ function readScript(file) {
 // unbalanced braces ('"videoDetails":{'). The closing brace at the declaration's
 // own indentation is unambiguous in this style.
 function extract(src, file, name) {
-  for (const prefix of [`function ${name}(`, `const ${name} =`]) {
+  for (const prefix of [`function ${name}(`, `async function ${name}(`, `const ${name} =`]) {
     const start = src.indexOf(`\n${INDENT}${prefix}`);
     if (start === -1) continue;
     const from = start + 1;
