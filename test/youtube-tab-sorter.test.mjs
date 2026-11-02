@@ -343,8 +343,8 @@ function fakeYouTube({ refused = [], playlists = {}, stored = null, lengths = {}
 
   const storage = fakeStorage(stored ? { yt_sorter_playlist: stored } : {});
   const exporter = load(FILE, [
-    'PLAYLIST_KEY', 'PLAYLIST_TITLE', 'PLAYLIST_BATCH', 'PLAYLIST_MAX_PAGES',
-    'sortedItems', 'editPlaylist', 'addToPlaylist', 'findKey', 'readPlaylistPage', 'playlistEntries',
+    'PLAYLIST_KEY', 'EXPORTED_KEY', 'PLAYLIST_TITLE', 'PLAYLIST_BATCH', 'PLAYLIST_MAX_PAGES',
+    'exportedPlaylists', 'rememberExportedPlaylist', 'sortedItems', 'editPlaylist', 'addToPlaylist', 'findKey', 'textOf', 'readPlaylistPage', 'playlistEntries',
     'createPlaylist', 'moveActions', 'sortPlaylist', 'exportPlaylist',
   ], { innertube, ...storage });
   const content = id => playlists[id].map(e => e.vid);
@@ -429,6 +429,68 @@ test('a separate playlist leaves the old one alone and becomes the remembered on
   assert.equal(result.playlistId, 'PL1');
   assert.deepEqual(yt.content('OLD'), ['x']);
   assert.equal(yt.storage.values.yt_sorter_playlist, 'PL1');
+});
+
+test('every playlist exported to stays recorded, the one used before this record included', async () => {
+  const yt = fakeYouTube({ playlists: { OLD: ['x'] }, stored: 'OLD' });
+  await yt.run({ mode: 'new', store: yt.store({ a: 1 }) });
+  await yt.run({ mode: 'merge', playlistId: 'PL1', store: yt.store({ b: 2 }) });
+  assert.deepEqual(yt.exportedPlaylists().sort(), ['OLD', 'PL1']);
+});
+
+test('a playlist id is read from a link or taken as is', () => {
+  const { playlistIdFrom } = load(FILE, ['playlistIdFrom']);
+  assert.equal(playlistIdFrom('https://www.youtube.com/playlist?list=PLabc_-1'), 'PLabc_-1');
+  assert.equal(playlistIdFrom(' https://www.youtube.com/watch?v=x&list=WL&index=3 '), 'WL');
+  assert.equal(playlistIdFrom('PLabc'), 'PLabc');
+  assert.equal(playlistIdFrom('https://www.youtube.com/watch?v=x'), null);
+  assert.equal(playlistIdFrom('pas un lien'), null);
+  assert.equal(playlistIdFrom(''), null);
+});
+
+test('importing adds what the list lacks, without deleted videos or duplicates', () => {
+  const { importEntries } = load(FILE, ['importEntries']);
+  const draft = { a: { vid: 'a', title: 'Déjà là', duration: 10 } };
+  const added = importEntries(draft, [
+    { vid: 'a', title: 'Autre titre', duration: 99, playable: true },
+    { vid: 'b', title: 'Nouvelle', channel: 'Chaîne', duration: 120, playable: true },
+    { vid: 'b', title: 'Doublon', duration: 120, playable: true },
+    { vid: 'c', title: '[Vidéo supprimée]', duration: null, playable: false },
+    { vid: 'd', title: null, channel: null, duration: null, playable: true },
+  ]);
+  assert.deepEqual(added, ['b', 'd']);
+  assert.equal(draft.a.title, 'Déjà là', 'an entry already listed is left alone');
+  assert.deepEqual(draft.b, { vid: 'b', title: 'Nouvelle', channel: 'Chaîne', duration: 120, isShort: false });
+  assert.deepEqual(draft.d, { vid: 'd', title: 'd', channel: '', duration: null, isShort: false });
+  assert.equal(draft.c, undefined);
+});
+
+test('a playlist page gives each entry its title, channel and playability', async () => {
+  const { readPlaylistPage } = load(FILE, ['findKey', 'textOf', 'readPlaylistPage']);
+  const page = readPlaylistPage({ contents: [
+    { playlistVideoRenderer: {
+      videoId: 'a', setVideoId: 's1', lengthSeconds: '90',
+      title: { runs: [{ text: 'Titre' }] }, shortBylineText: { runs: [{ text: 'Chaîne' }] },
+    } },
+    { playlistVideoRenderer: { videoId: 'b', setVideoId: 's2', isPlayable: false, title: { simpleText: '[Vidéo privée]' } } },
+  ] });
+  assert.deepEqual(page.entries, [
+    { vid: 'a', setVideoId: 's1', duration: 90, title: 'Titre', channel: 'Chaîne', playable: true },
+    { vid: 'b', setVideoId: 's2', duration: null, title: '[Vidéo privée]', channel: null, playable: false },
+  ]);
+});
+
+test('only an exported playlist on a watch page counts as one', () => {
+  const at = (href, values = {}) => load(
+    FILE,
+    ['PLAYLIST_KEY', 'EXPORTED_KEY', 'exportedPlaylists', 'inExportedPlaylist'],
+    { location: new URL(href), ...fakeStorage({ yt_sorter_exported_playlists: '["PL1"]', ...values }) },
+  ).inExportedPlaylist();
+  assert.equal(at('https://www.youtube.com/watch?v=a&list=PL1&index=2'), true);
+  assert.equal(at('https://www.youtube.com/watch?v=a&list=PL2'), false);
+  assert.equal(at('https://www.youtube.com/watch?v=a'), false);
+  assert.equal(at('https://www.youtube.com/playlist?list=PL1'), false);
+  assert.equal(at('https://www.youtube.com/watch?v=a&list=LAST', { yt_sorter_playlist: 'LAST' }), true);
 });
 
 test('a playlist deleted on YouTube is recreated instead of failing', async () => {

@@ -82,6 +82,15 @@ meantime is recreated. It goes through YouTube's private API (the one the site c
 since the public Data API needs an OAuth app, so a change on YouTube's side can
 break it. Videos YouTube refuses (deleted, private) are skipped and counted.
 
+The import button does the reverse: it adds to the list the videos of a playlist
+it lacks, picked among the account's playlists, the playlist of the current page,
+or a pasted link (any public or unlisted playlist works). Deleted and private
+videos are skipped, and missing lengths are fetched by the usual sync.
+
+Watching a playlist the list was sent to (`/watch?v=…&list=…`) leaves the script
+passive: its videos are not added to the list, autoplay and Shift+N/P follow the
+playlist instead of the list, and the dot turns purple.
+
 ### youtube-playlist-sorter
 
 On a playlist page, a bar in the bottom-right corner sorts the playlist by video

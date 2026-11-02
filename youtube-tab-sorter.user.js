@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.12.0
+// @version      1.14.0
 // @description  Track and sort your YouTube videos by duration via a floating panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -131,6 +131,7 @@
   const SYNC_KEY     = 'yt_sorter_sync';
   const FINISHED_KEY = 'yt_sorter_finished';
   const PLAYLIST_KEY = 'yt_sorter_playlist';
+  const EXPORTED_KEY = 'yt_sorter_exported_playlists';
 
   function loadStore() {
     try { return JSON.parse(GM_getValue(STORE_KEY, '{}')); } catch (_) { return {}; }
@@ -648,7 +649,7 @@
     if (!isVideoPage()) return;
     const vid = currentVid();
     if (!vid) return;
-    if (isLeftOut(vid)) { updateDot(); return; }
+    if (isLeftOut(vid) || inExportedPlaylist()) { updateDot(); return; }
 
     registerAfterAd();
 
@@ -759,6 +760,12 @@
       paintDot(DOT_WATCHED, 'Déjà regardée, cliquer pour la remettre dans la liste');
       return;
     }
+    if (inExportedPlaylist()) {
+      clearTimeout(dotRedTimer);
+      dotRedTimer = null;
+      paintDot('#ab47bc', 'Playlist exportée, ses vidéos ne sont pas ajoutées à la liste');
+      return;
+    }
     if (dotRedTimer) return;
     dotRedTimer = setTimeout(() => {
       dotRedTimer = null;
@@ -829,6 +836,29 @@
   // SAPISIDHASH derived from one of them. Undocumented, so it can break.
   const PLAYLIST_TITLE = 'YouTube Tab Sorter';
   const PLAYLIST_BATCH = 50;
+
+  // Watching a playlist the list was sent to must not feed its videos back into
+  // the list, nor let autoplay pull the tab out of the playlist. The last
+  // playlist used predates this record, hence the fallback on PLAYLIST_KEY.
+  function exportedPlaylists() {
+    let ids;
+    try { ids = JSON.parse(GM_getValue(EXPORTED_KEY, '[]')); } catch (_) { ids = []; }
+    if (!Array.isArray(ids)) ids = [];
+    const last = GM_getValue(PLAYLIST_KEY, null);
+    return last && !ids.includes(last) ? ids.concat(last) : ids;
+  }
+
+  function rememberExportedPlaylist(playlistId) {
+    const ids = exportedPlaylists();
+    if (!ids.includes(playlistId)) ids.push(playlistId);
+    GM_setValue(EXPORTED_KEY, JSON.stringify(ids));
+  }
+
+  function inExportedPlaylist() {
+    if (location.pathname !== '/watch') return false;
+    const list = new URLSearchParams(location.search).get('list');
+    return !!list && exportedPlaylists().includes(list);
+  }
 
   // The script can run in an isolated world where the page's `ytcfg` object is
   // out of reach, but the inline <script> that fills it is still in the DOM.
@@ -941,6 +971,9 @@
             vid: video.videoId,
             setVideoId: video.setVideoId,
             duration: parseInt(video.lengthSeconds, 10) || null,
+            title: textOf(video.title) || null,
+            channel: textOf(video.shortBylineText) || null,
+            playable: video.isPlayable !== false,
           });
         }
         if (item?.continuationItemRenderer) {
@@ -966,6 +999,29 @@
       }
     } catch (_) { return null; }
     return entries;
+  }
+
+  // A pasted link (watch or playlist page) or a bare id.
+  function playlistIdFrom(text) {
+    const value = (text || '').trim();
+    try {
+      const list = new URL(value).searchParams.get('list');
+      if (list) return list;
+    } catch (_) {}
+    return /^[\w-]{2,}$/.test(value) ? value : null;
+  }
+
+  // Adds the entries the list lacks and returns their ids. Deleted and private
+  // videos are left out. A missing title or length is filled in by the sync
+  // afterwards; Shorts can't be told apart, so they sort as videos.
+  function importEntries(draft, entries) {
+    const added = [];
+    for (const e of entries) {
+      if (!e.playable || draft[e.vid]) continue;
+      draft[e.vid] = { vid: e.vid, title: e.title || e.vid, channel: e.channel || '', duration: e.duration, isShort: false };
+      added.push(e.vid);
+    }
+    return added;
   }
 
   // The "Save to playlist" dialog, which lists the playlists of the account that
@@ -1040,6 +1096,7 @@
       if (!existing) { existing = []; recreated = true; }
     }
     if (mode === 'new' || recreated) playlistId = await createPlaylist(title);
+    rememberExportedPlaylist(playlistId);
     GM_setValue(PLAYLIST_KEY, playlistId);
 
     let toAdd = vids;
@@ -1234,6 +1291,12 @@
     btnPlaylist.title = PLAYLIST_BTN_TITLE;
     btnPlaylist.appendChild(makeSvgIcon('M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9h-4v4h-2v-4H9V9h4V5h2v4h4v2z'));
 
+    const IMPORT_BTN_TITLE = 'Importer les vidéos d\'une playlist YouTube';
+    const btnImport = document.createElement('button');
+    btnImport.setAttribute('style', iconBtnStyle(false));
+    btnImport.title = IMPORT_BTN_TITLE;
+    btnImport.appendChild(makeSvgIcon('M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z'));
+
     const btnClear = document.createElement('button');
     btnClear.setAttribute('style', iconBtnStyle(false));
     btnClear.title = 'Vider la liste';
@@ -1254,6 +1317,7 @@
 
     // The list on the left, playback on the right.
     controls.appendChild(btnSort);
+    controls.appendChild(btnImport);
     controls.appendChild(btnPlaylist);
     controls.appendChild(btnClear);
 
@@ -1326,11 +1390,11 @@
     }
     playlistSelect.addEventListener('change', refreshDialogMode);
 
-    function addOption(value, label) {
+    function addOption(value, label, select = playlistSelect) {
       const option = document.createElement('option');
       option.value = value;
       option.textContent = label;
-      playlistSelect.appendChild(option);
+      select.appendChild(option);
     }
 
     // Reopening while the previous load is still in flight must not list the
@@ -1339,6 +1403,7 @@
 
     async function openPlaylistDialog() {
       const run = ++dialogRun;
+      closeImportDialog();
       playlistDialog.style.display = 'flex';
       playlistSelect.replaceChildren();
       addOption('', '+ Nouvelle playlist');
@@ -1357,6 +1422,84 @@
         dialogStatus.textContent = `Playlists indisponibles : ${err.message}`;
       }
       refreshDialogMode();
+    }
+
+    // Opened by the import button: the playlist of the current page if there is
+    // one, the account's playlists, or a pasted link.
+    const importDialog = document.createElement('div');
+    importDialog.setAttribute('style', playlistDialog.getAttribute('style'));
+
+    const importSelect = document.createElement('select');
+    importSelect.setAttribute('style', fieldStyle);
+    const closeImportDialog = () => { importDialog.style.display = 'none'; };
+
+    const linkInput = document.createElement('input');
+    linkInput.type = 'text';
+    linkInput.placeholder = 'Lien ou ID de la playlist';
+    linkInput.setAttribute('style', fieldStyle);
+    linkInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') runImport(); });
+
+    const importStatus = document.createElement('div');
+    importStatus.setAttribute('style', 'font-size:11px; color:#888;');
+
+    importDialog.append(
+      makeRow(importSelect, makeChoice('✕', 'Annuler', closeImportDialog)),
+      makeRow(linkInput, makeChoice('Importer', 'Ajouter à la liste les vidéos qui n\'y sont pas encore', () => runImport())),
+      importStatus,
+    );
+
+    const refreshImportMode = () => { linkInput.style.display = importSelect.value === '' ? '' : 'none'; };
+    importSelect.addEventListener('change', refreshImportMode);
+
+    let importRun = 0;
+
+    async function openImportDialog() {
+      const run = ++importRun;
+      closeDialog();
+      importDialog.style.display = 'flex';
+      importSelect.replaceChildren();
+      const pageList = new URLSearchParams(location.search).get('list');
+      if (pageList) addOption(pageList, 'Playlist de cette page', importSelect);
+      addOption('', 'Coller un lien…', importSelect);
+      importSelect.value = pageList || '';
+      linkInput.value = '';
+      importStatus.textContent = '';
+      refreshImportMode();
+      // The account's playlists are only listed for a given video.
+      const sampleVid = Object.keys(loadStore())[0] || currentVid();
+      if (!sampleVid) return;
+      importStatus.textContent = 'Chargement de tes playlists…';
+      try {
+        const playlists = await userPlaylists(sampleVid);
+        if (run !== importRun) return;
+        for (const p of playlists) if (p.id !== pageList) addOption(p.id, p.title, importSelect);
+        importStatus.textContent = '';
+      } catch (err) {
+        if (run !== importRun) return;
+        importStatus.textContent = `Playlists indisponibles : ${err.message}`;
+      }
+    }
+
+    let importing = false;
+
+    async function runImport() {
+      if (importing) return;
+      const playlistId = importSelect.value || playlistIdFrom(linkInput.value);
+      if (!playlistId) { importStatus.textContent = 'Lien de playlist invalide.'; return; }
+      importing = true;
+      importStatus.textContent = 'Import en cours…';
+      try {
+        const entries = await playlistEntries(playlistId);
+        if (!entries) { importStatus.textContent = 'Playlist introuvable ou privée.'; return; }
+        const added = mutateStore(draft => importEntries(draft, entries));
+        queueIncompleteVideos();
+        renderList();
+        const skipped = entries.length - added.length;
+        importStatus.textContent = `${added.length} vidéo(s) ajoutée(s)`
+          + (skipped > 0 ? `, ${skipped} déjà dans la liste ou indisponible(s).` : '.');
+      } finally {
+        importing = false;
+      }
     }
 
     // Search bar
@@ -1378,6 +1521,7 @@
     panel.appendChild(header);
     panel.appendChild(controls);
     panel.appendChild(playlistDialog);
+    panel.appendChild(importDialog);
     panel.appendChild(searchRow);
     panel.appendChild(listEl);
 
@@ -1567,6 +1711,11 @@
       if (exporting || Object.keys(loadStore()).length === 0) return;
       if (playlistDialog.style.display === 'none') openPlaylistDialog();
       else closeDialog();
+    });
+
+    btnImport.addEventListener('click', () => {
+      if (importDialog.style.display === 'none') openImportDialog();
+      else closeImportDialog();
     });
 
     async function runExport(mode) {
@@ -1795,7 +1944,7 @@
   // The id of the video `video` is playing to its end, or null when the clock
   // may describe something else (an ad, the previous video, a hover preview).
   function endingVideoId(video) {
-    if (!isVideoPage() || isAdPlaying()) return null;
+    if (!isVideoPage() || isAdPlaying() || inExportedPlaylist()) return null;
     const vid = currentVid();
     if (!vid || video !== playerVideo()) return null;
     // The element survives an SPA navigation, so it can still be finishing the
@@ -1889,7 +2038,7 @@
   // of noticing the end, so whichever one fires first wins and the others are
   // no-ops for that video.
   function finishVideo(vid) {
-    if (!vid || endHandledVid === vid) return;
+    if (!vid || endHandledVid === vid || inExportedPlaylist()) return;
     endHandledVid = vid;
 
     const order = currentOrder();
@@ -2093,6 +2242,8 @@
     const ctrlN  = e.ctrlKey && !e.shiftKey && !e.metaKey && !e.altKey && e.code === 'KeyN';
     const shiftP = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyP';
     if (!shiftN && !ctrlN && !shiftP) return;
+    // Inside an exported playlist, YouTube's own Shift+N/P follow the playlist.
+    if (inExportedPlaylist()) return;
 
     e.preventDefault();
     e.stopPropagation();
