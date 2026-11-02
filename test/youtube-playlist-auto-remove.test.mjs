@@ -6,7 +6,8 @@ const FILE = 'youtube-playlist-auto-remove.user.js';
 
 const remover = load(FILE, [
   'NEAR_END_SECONDS', 'NEAR_END_RATIO', 'nearEndWindow', 'track',
-  'editablePlaylist', 'samePending', 'withPending', 'withoutPending', 'removeAction',
+  'editablePlaylist', 'samePending', 'withPending', 'withoutPending',
+  'REMOVE_LABEL', 'isRemoveLabel', 'linkVid',
 ]);
 
 const sample = (vid, currentTime, duration = 600) => ({ vid, playlistId: 'PL1', duration, currentTime });
@@ -57,6 +58,16 @@ test('a video waits once per playlist, and leaves without touching the others', 
   assert.deepEqual(remover.withoutPending(pending, a), [b]);
 });
 
-test('the removal names the video, not its playlist entry', () => {
-  assert.deepEqual(remover.removeAction('v1'), { action: 'ACTION_REMOVE_VIDEO_BY_VIDEO_ID', removedVideoId: 'v1' });
+test('only the remove option of the ⋮ menu is clicked', () => {
+  for (const text of ['  Retirer de À regarder plus tard ', 'Supprimer de Ma playlist', 'Remove from Watch later']) {
+    assert.equal(remover.isRemoveLabel(text), true, text);
+  }
+  for (const text of ['Ajouter à la file d\'attente', 'Enregistrer dans une playlist', 'Partager', '', null]) {
+    assert.equal(remover.isRemoveLabel(text), false, String(text));
+  }
+});
+
+test('a panel entry is known by the video its link opens', () => {
+  assert.equal(remover.linkVid('/watch?v=dWFTCjnwo-4&list=PLJnARHVFvVuM&index=5'), 'dWFTCjnwo-4');
+  assert.equal(remover.linkVid(undefined), null);
 });

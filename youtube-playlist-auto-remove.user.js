@@ -1,13 +1,12 @@
 // ==UserScript==
 // @name         YouTube Playlist Auto Remove
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.0.0
+// @version      1.1.0
 // @description  Removes a video from the playlist you are watching once it is finished, when ticked for that playlist
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
-// @grant        unsafeWindow
 // @run-at       document-idle
 // @noframes
 // @updateURL    https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-playlist-auto-remove.user.js
@@ -23,101 +22,11 @@
   if (document.getElementById('ytpar-bar')) return;
 
   // ---------------------------------------------------------------------------
-  // YouTube's private API
-  // ---------------------------------------------------------------------------
-  // The public Data API needs an OAuth app, so this goes through the private API
-  // the site itself calls, signed in the same way: the session cookies, plus a
-  // SAPISIDHASH derived from one of them. Undocumented, so it can break.
-
-  // The script can run in an isolated world where the page's `ytcfg` object is
-  // out of reach, but the inline <script> that fills it is still in the DOM.
-  function pageConfig(key) {
-    try {
-      const value = (unsafeWindow.ytcfg || window.ytcfg)?.get(key);
-      if (value !== undefined) return value;
-    } catch (_) {}
-    return scrapedConfig(key);
-  }
-
-  function scrapedConfig(key) {
-    const pattern = new RegExp(`"${key}":("(?:[^"\\\\]|\\\\.)*"|\\d+)`);
-    for (const script of document.scripts) {
-      const match = script.textContent.match(pattern);
-      if (match) {
-        try { return JSON.parse(match[1]); } catch (_) {}
-      }
-    }
-    return undefined;
-  }
-
-  // The full context is a nested object a regex can't lift, but the client
-  // name and version are all the endpoint insists on.
-  function innertubeContext() {
-    const context = pageConfig('INNERTUBE_CONTEXT');
-    if (context) return context;
-    const clientVersion = pageConfig('INNERTUBE_CLIENT_VERSION');
-    return clientVersion ? { client: { clientName: 'WEB', clientVersion } } : null;
-  }
-
-  function readCookie(name) {
-    const pair = document.cookie.split('; ').find(c => c.startsWith(`${name}=`));
-    return pair ? decodeURIComponent(pair.slice(name.length + 1)) : null;
-  }
-
-  async function sapisidHash(sapisid, origin, now = Date.now()) {
-    const ts = Math.floor(now / 1000);
-    const digest = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(`${ts} ${sapisid} ${origin}`));
-    const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
-    return `${ts}_${hex}`;
-  }
-
-  async function innertube(endpoint, body) {
-    const sapisid = readCookie('SAPISID') || readCookie('__Secure-3PAPISID');
-    if (!sapisid) throw new Error('cookie de session introuvable, connecte-toi à YouTube.');
-    const context = innertubeContext();
-    if (!context) throw new Error('configuration de la page introuvable, recharge la page.');
-    const origin = location.origin;
-    const headers = {
-      'Content-Type': 'application/json',
-      Authorization: `SAPISIDHASH ${await sapisidHash(sapisid, origin)}`,
-      'X-Origin': origin,
-      'X-Goog-AuthUser': String(pageConfig('SESSION_INDEX') ?? 0),
-    };
-    // Set when the session acts as a brand account.
-    const pageId = pageConfig('DELEGATED_SESSION_ID');
-    if (pageId) headers['X-Goog-PageId'] = pageId;
-    const res = await fetch(`/youtubei/v1/${endpoint}?prettyPrint=false`, {
-      method: 'POST',
-      credentials: 'include',
-      headers,
-      body: JSON.stringify({ context, ...body }),
-    });
-    if (!res.ok) throw new Error(`YouTube a répondu ${res.status} sur ${endpoint}.`);
-    return res.json();
-  }
-
-  // By video id, the way the watch page's own Save menu does it, because the
-  // setVideoId of an entry lives in page data the isolated world can't read.
-  function removeAction(vid) {
-    return { action: 'ACTION_REMOVE_VIDEO_BY_VIDEO_ID', removedVideoId: vid };
-  }
-
-  async function removeFromPlaylist({ playlistId, vid }) {
-    const res = await innertube('browse/edit_playlist', { playlistId, actions: [removeAction(vid)] });
-    if (res?.status !== 'STATUS_SUCCEEDED') {
-      throw new Error('YouTube a refusé de retirer la vidéo, la playlist n\'est peut-être pas à toi.');
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // Settings and pending removals
+  // Settings
   // ---------------------------------------------------------------------------
   // Ticked per playlist, so a playlist you only want to keep never loses a
   // video because another one was ticked.
   const ENABLED_KEY = 'enabledPlaylists';
-  // A finished video is removed once you move on, so it is noted here first: a
-  // tab closed during the outro leaves it for the next YouTube page to remove.
-  const PENDING_KEY = 'pendingRemovals';
 
   // Mixes, uploads and album playlists are generated by YouTube and can't be
   // edited, and removing from Liked videos would unlike the video.
@@ -129,24 +38,11 @@
     return !!GM_getValue(ENABLED_KEY, {})[list];
   }
 
-  function samePending(a, b) {
-    return a.playlistId === b.playlistId && a.vid === b.vid;
-  }
-
-  function withPending(pending, entry) {
-    return pending.some(p => samePending(p, entry)) ? pending : [...pending, entry];
-  }
-
-  function withoutPending(pending, entry) {
-    return pending.filter(p => !samePending(p, entry));
-  }
-
   function setEnabled(list, on) {
     const enabled = { ...GM_getValue(ENABLED_KEY, {}) };
     if (on) enabled[list] = true;
     else delete enabled[list];
     GM_setValue(ENABLED_KEY, enabled);
-    if (!on) GM_setValue(PENDING_KEY, GM_getValue(PENDING_KEY, []).filter(p => p.playlistId !== list));
   }
 
   // ---------------------------------------------------------------------------
@@ -216,49 +112,142 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Removing
+  // Removing, through the entry's ⋮ menu in the playlist panel
   // ---------------------------------------------------------------------------
-  let flushChain = Promise.resolve();
-  let flushQueued = false;
+  // Clicking YouTube's own "Remove from" keeps the panel in step with the
+  // playlist and brings its undo toast along, which a call to the private API
+  // would not.
+  const REMOVE_LABEL = /^(retirer|supprimer|remove)\b/i;
 
-  // The entry leaves the pending list before the request, so two tabs never
-  // remove the same video twice, and a refusal is reported once, not retried
-  // forever on a playlist that isn't yours.
-  async function drain(includeCurrent) {
-    for (;;) {
-      const vid = currentVid();
-      const entry = GM_getValue(PENDING_KEY, []).find(p => includeCurrent || p.vid !== vid);
-      if (!entry) return;
-      GM_setValue(PENDING_KEY, withoutPending(GM_getValue(PENDING_KEY, []), entry));
-      try {
-        await removeFromPlaylist(entry);
-        report('Vidéo retirée de la playlist', false);
-      } catch (err) {
-        report(err.message, true);
-      }
+  function isRemoveLabel(text) {
+    return REMOVE_LABEL.test((text || '').trim());
+  }
+
+  function linkVid(href) {
+    try { return new URL(href, 'https://www.youtube.com').searchParams.get('v'); } catch (_) { return null; }
+  }
+
+  function samePending(a, b) {
+    return a.playlistId === b.playlistId && a.vid === b.vid;
+  }
+
+  function withPending(pending, entry) {
+    return pending.some(p => samePending(p, entry)) ? pending : [...pending, entry];
+  }
+
+  function withoutPending(pending, entry) {
+    return pending.filter(p => !samePending(p, entry));
+  }
+
+  const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+  async function waitFor(find, timeout) {
+    for (const end = Date.now() + timeout; ;) {
+      const found = find();
+      if (found || Date.now() >= end) return found || null;
+      await sleep(100);
     }
   }
 
-  function flush(includeCurrent) {
-    if (flushQueued) return;
-    flushQueued = true;
-    flushChain = flushChain.then(() => {
-      flushQueued = false;
-      return drain(includeCurrent);
-    });
+  const isShown = (el) => !!el && el.getClientRects().length > 0;
+
+  // The miniplayer and the narrow layout each keep a panel of their own, out
+  // of sight, so the one on screen is preferred.
+  function panelItem(vid) {
+    const items = [...document.querySelectorAll('ytd-playlist-panel-video-renderer')]
+      .filter(item => linkVid(item.querySelector('a#wc-endpoint, a[href*="/watch"]')?.getAttribute('href')) === vid);
+    return items.find(isShown) || items[0] || null;
+  }
+
+  // Menus closed earlier stay in the DOM, hidden, with the options of whatever
+  // entry they last belonged to, hence only a shown option is taken.
+  function removeOption() {
+    const options = document.querySelectorAll('ytd-menu-service-item-renderer, tp-yt-paper-item, yt-list-item-view-model');
+    return [...options].find(option => isShown(option) && isRemoveLabel(option.textContent)) || null;
+  }
+
+  function closeMenu() {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+  }
+
+  // The panel is refilled right after a navigation, and the entry it showed a
+  // moment ago may be redrawn while its menu is being opened.
+  const SETTLE_MS = 1500;
+  const FIND_TIMEOUT = 5000;
+  const MENU_TIMEOUT = 2000;
+
+  async function removeViaMenu({ playlistId, vid }) {
+    const item = await waitFor(() => (watchedPlaylistId() === playlistId ? panelItem(vid) : null), FIND_TIMEOUT);
+    if (!item) throw new Error('vidéo introuvable dans la liste de lecture, retire-la à la main.');
+    const button = item.querySelector('#menu button, #menu yt-icon-button');
+    if (!button) throw new Error('menu ⋮ introuvable sur la vidéo, retire-la à la main.');
+
+    // The menu would flash next to the panel for the time it takes to click.
+    const popups = document.querySelector('ytd-popup-container');
+    const opacity = popups?.style.opacity ?? '';
+    if (popups) popups.style.opacity = '0';
+    try {
+      button.click();
+      const option = await waitFor(removeOption, MENU_TIMEOUT);
+      if (!option) {
+        closeMenu();
+        throw new Error('pas d\'option « Retirer » dans le menu, la playlist n\'est peut-être pas à toi.');
+      }
+      option.click();
+    } finally {
+      await sleep(300);
+      if (popups) popups.style.opacity = opacity;
+      // A button left focused would take the next Space meant for the player.
+      if (document.activeElement && item.contains(document.activeElement)) document.activeElement.blur();
+    }
+  }
+
+  // Past its very end a video is left alone for a moment: YouTube moves on to
+  // the next entry by itself, and taking the current one out of the panel
+  // first could throw that off. Still there after that, it was the last one.
+  const ENDED_GRACE_MS = 3000;
+
+  let pending = [];
+  let endedVid = null;
+  let draining = false;
+
+  function removable(entry) {
+    return entry.vid !== currentVid() || entry.vid === endedVid;
+  }
+
+  async function drain() {
+    if (draining) return;
+    draining = true;
+    try {
+      await sleep(SETTLE_MS);
+      for (let entry; (entry = pending.find(removable));) {
+        pending = withoutPending(pending, entry);
+        try {
+          await removeViaMenu(entry);
+          report('Vidéo retirée de la playlist', false);
+        } catch (err) {
+          report(err.message, true);
+        }
+      }
+    } finally {
+      draining = false;
+    }
   }
 
   let armed = null;
   let lastVid = currentVid();
+  let endedAt = 0;
 
   function tick() {
     paint();
     const vid = currentVid();
-    // Moving on is what removes the video just finished, wherever you go next.
+    // Moving on is what removes the video just finished.
     if (vid !== lastVid) {
       lastVid = vid;
       armed = null;
-      flush(false);
+      endedAt = 0;
+      endedVid = null;
+      drain();
     }
 
     const list = watchedPlaylistId();
@@ -273,12 +262,17 @@
     const step = track(armed, { vid, playlistId: list, duration: video.duration, currentTime: video.currentTime });
     armed = step.armed;
     const entry = { playlistId: list, vid };
-    if (step.finished) GM_setValue(PENDING_KEY, withPending(GM_getValue(PENDING_KEY, []), entry));
+    if (step.finished) pending = withPending(pending, entry);
 
-    // Past its very end there is nothing left to rewind to, so it goes right
-    // away, which also covers the last video of the playlist.
-    const pending = GM_getValue(PENDING_KEY, []).some(p => samePending(p, entry));
-    if (pending && (video.ended || playerState() === 0)) flush(true);
+    if (pending.some(p => samePending(p, entry)) && (video.ended || playerState() === 0)) {
+      endedAt ||= Date.now();
+      if (Date.now() - endedAt >= ENDED_GRACE_MS && endedVid !== vid) {
+        endedVid = vid;
+        drain();
+      }
+    } else {
+      endedAt = 0;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -322,16 +316,18 @@
     const list = watchedPlaylistId();
     if (!list) return;
     setEnabled(list, box.checked);
+    if (!box.checked) pending = pending.filter(p => p.playlistId !== list);
     armed = null;
   });
 
   // YouTube navigates without reloading, so the bar follows the URL, and is put
   // back whenever YouTube wipes the part of the DOM it lives in. The box is read
-  // again every time since another tab can tick it.
+  // again every time since another tab can tick it. YouTube's fullscreen is
+  // the whole page, so a fixed element would stay on top of the video.
   function paint() {
     if (!document.body.contains(bar)) document.body.appendChild(bar);
     const list = watchedPlaylistId();
-    bar.style.display = list ? 'flex' : 'none';
+    bar.style.display = list && !document.fullscreenElement ? 'flex' : 'none';
     if (list) box.checked = isEnabled(list);
   }
 
@@ -340,6 +336,6 @@
   const POLL = 500;
 
   paint();
-  flush(false);
+  document.addEventListener('fullscreenchange', paint);
   setInterval(tick, POLL);
 })();

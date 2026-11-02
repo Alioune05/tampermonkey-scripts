@@ -114,11 +114,14 @@ known by its id and its length, was seen playing before that: the `<video>`
 element outlives an SPA navigation and ads borrow it, so a clock near its end can
 describe the previous video or an ad while the URL already names the next one.
 
-A finished video is first noted in shared storage, so a tab closed during the
-outro leaves it for the next YouTube page to remove. It goes through the same
-private API as the playlist sorter and only works on a playlist you own (Watch
-Later included); a refusal shows in red next to the box. Mixes, uploads, album
-playlists and Liked videos (where removing would unlike) get no checkbox.
+The removal clicks the video's ⋮ menu in the playlist panel, then its
+"Retirer de …" option, hidden while it happens, so the panel stays in step and
+YouTube's undo toast shows up. A video that reached its very end is given a few
+seconds for YouTube to move on by itself first. It only works on a playlist you
+own (Watch Later included): elsewhere the menu has no remove option, which shows
+in red next to the box. Mixes, uploads, album playlists and Liked videos (where
+removing would unlike) get no checkbox, and the box is hidden in fullscreen,
+which on YouTube covers the whole page.
 
 ### youtube-playback-speed
 
