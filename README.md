@@ -13,6 +13,7 @@ a script and confirm the install prompt:
 
 - [youtube-tab-sorter.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-tab-sorter.user.js)
 - [youtube-playlist-sorter.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-playlist-sorter.user.js)
+- [youtube-playlist-auto-remove.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-playlist-auto-remove.user.js)
 - [youtube-playback-speed.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-playback-speed.user.js)
 - [youtube-ad-skip.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-ad-skip.user.js)
 - [youtube-no-hotkey-help.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-no-hotkey-help.user.js)
@@ -100,6 +101,24 @@ export, so it only works on a playlist you own (Watch Later included). Deleted
 and private videos have no length and go to the end; equal lengths keep their
 order. Each entry is moved right after the one that should precede it, skipping
 the moves that change nothing, so re-sorting a nearly sorted playlist is cheap.
+
+### youtube-playlist-auto-remove
+
+While a video is played from a playlist (`/watch?v=…&list=…`), a checkbox in the
+bottom-right corner, "Retirer les vidéos terminées", is ticked per playlist. Once
+ticked, a finished video is removed from the playlist on the account when you
+move on to another one, or as soon as the player reaches its very end, which
+covers the last video. Finished means its last 15% was reached (at least five
+seconds), the same outro rule as the tab sorter, and only after the same video,
+known by its id and its length, was seen playing before that: the `<video>`
+element outlives an SPA navigation and ads borrow it, so a clock near its end can
+describe the previous video or an ad while the URL already names the next one.
+
+A finished video is first noted in shared storage, so a tab closed during the
+outro leaves it for the next YouTube page to remove. It goes through the same
+private API as the playlist sorter and only works on a playlist you own (Watch
+Later included); a refusal shows in red next to the box. Mixes, uploads, album
+playlists and Liked videos (where removing would unlike) get no checkbox.
 
 ### youtube-playback-speed
 
