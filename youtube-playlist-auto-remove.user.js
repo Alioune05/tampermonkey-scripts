@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Playlist Auto Remove
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.1.0
+// @version      1.1.1
 // @description  Removes a video from the playlist you are watching once it is finished, when ticked for that playlist
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -222,6 +222,9 @@
       await sleep(SETTLE_MS);
       for (let entry; (entry = pending.find(removable));) {
         pending = withoutPending(pending, entry);
+        // Left sitting at its end, the video would be queued again by the next
+        // poll, and a second click on "Remove" in its stale menu can put it back.
+        if (armed && samePending(armed, entry)) armed = null;
         try {
           await removeViaMenu(entry);
           report('Vidéo retirée de la playlist', false);
