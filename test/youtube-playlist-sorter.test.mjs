@@ -4,7 +4,7 @@ import { load } from './userscript.mjs';
 
 const FILE = 'youtube-playlist-sorter.user.js';
 
-const sorter = load(FILE, ['findKey', 'readPlaylistPage', 'sortedEntries', 'moveActions']);
+const sorter = load(FILE, ['findKey', 'readPlaylistPage', 'sortedEntries', 'moveActions', 'sortPlan']);
 
 // What YouTube does with a move: take the entry out, put it right after its
 // predecessor.
@@ -41,6 +41,25 @@ test('a sorted playlist needs no move, and one entry out of place needs one', ()
   assert.deepEqual(sorter.moveActions(['a', 'c', 'b', 'd'], ['a', 'b', 'c', 'd']), [
     { action: 'ACTION_MOVE_VIDEO_AFTER', setVideoId: 'b', movedSetVideoIdPredecessor: 'a' },
   ]);
+});
+
+test('one button sorts shortest first, then flips to longest first', () => {
+  const entries = [
+    { setVideoId: 'a', duration: 300 },
+    { setVideoId: 'b', duration: 60 },
+    { setVideoId: 'c', duration: 120 },
+  ];
+  const first = sorter.sortPlan(entries);
+  assert.equal(first.order, 'asc');
+  const ascending = applyMoves(entries.map(e => e.setVideoId), first.actions);
+  assert.deepEqual(ascending, ['b', 'c', 'a']);
+
+  const second = sorter.sortPlan(ascending.map(id => entries.find(e => e.setVideoId === id)));
+  assert.equal(second.order, 'desc');
+  assert.deepEqual(applyMoves(ascending, second.actions), ['a', 'c', 'b']);
+
+  const same = [{ setVideoId: 'x', duration: 60 }, { setVideoId: 'y', duration: 60 }];
+  assert.deepEqual(sorter.sortPlan(same).actions, []);
 });
 
 test('a playlist page yields its entries and the next page, not the suggestions', () => {

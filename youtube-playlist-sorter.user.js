@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Playlist Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.1.0
+// @version      1.2.0
 // @description  Sorts one of your YouTube playlists by video duration, from its page
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -179,22 +179,21 @@
     return actions;
   }
 
-  async function sortPlaylist(playlistId, order, onProgress) {
-    onProgress('Lecture…');
-    const entries = await playlistEntries(playlistId);
-    // Someone else's playlist reads fine but has no setVideoId to move.
-    if (entries.length === 0) throw new Error('aucune vidéo modifiable, la playlist n\'est peut-être pas à toi.');
+  // Shortest first, unless the playlist already is: then longest first, so the
+  // one button flips the order back and forth.
+  function sortPlan(entries) {
+    const current = entries.map(e => e.setVideoId);
+    const planFor = (order) => ({ order, actions: moveActions(current, sortedEntries(entries, order).map(e => e.setVideoId)) });
+    const asc = planFor('asc');
+    return asc.actions.length ? asc : planFor('desc');
+  }
 
-    const actions = moveActions(
-      entries.map(e => e.setVideoId),
-      sortedEntries(entries, order).map(e => e.setVideoId),
-    );
+  async function reorder(playlistId, actions, onProgress) {
     for (let i = 0; i < actions.length; i += BATCH) {
       onProgress(`Tri ${i}/${actions.length}`);
       const res = await innertube('browse/edit_playlist', { playlistId, actions: actions.slice(i, i + BATCH) });
       if (res?.status !== 'STATUS_SUCCEEDED') throw new Error('YouTube a refusé de réordonner la playlist.');
     }
-    return { moved: actions.length, total: entries.length };
   }
 
   // ---------------------------------------------------------------------------
@@ -231,35 +230,30 @@
     return btn;
   }
 
-  const ORDER_LABELS = { asc: 'Court → long', desc: 'Long → court' };
-  let order = 'asc';
-
-  const btnOrder = makeButton('', 'Changer le sens du tri');
-
   const SORT_LABEL = 'Trier par durée';
-  const btnSort = makeButton(SORT_LABEL, 'Réordonner la playlist sur ton compte');
-
-  function paintOrder() { btnOrder.textContent = ORDER_LABELS[order]; }
-  paintOrder();
-
-  btnOrder.addEventListener('click', () => {
-    order = order === 'asc' ? 'desc' : 'asc';
-    paintOrder();
-  });
+  const btnSort = makeButton(SORT_LABEL,
+    'Du plus court au plus long, ou du plus long au plus court si elle l\'est déjà. Réordonne la playlist sur ton compte.');
 
   let sorting = false;
   btnSort.addEventListener('click', async () => {
     const playlistId = currentPlaylistId();
     if (sorting || !playlistId) return;
-    const sense = order === 'asc' ? 'du plus court au plus long' : 'du plus long au plus court';
-    if (!confirm(`Trier cette playlist ${sense} ? L'ordre actuel sera perdu.`)) return;
 
     sorting = true;
     try {
-      const { moved } = await sortPlaylist(playlistId, order, (progress) => { btnSort.textContent = progress; });
-      if (moved === 0) alert('La playlist est déjà triée.');
+      btnSort.textContent = 'Lecture…';
+      const entries = await playlistEntries(playlistId);
+      // Someone else's playlist reads fine but has no setVideoId to move.
+      if (entries.length === 0) throw new Error('aucune vidéo modifiable, la playlist n\'est peut-être pas à toi.');
+      const { order, actions } = sortPlan(entries);
+      if (actions.length === 0) { alert('La playlist est déjà triée.'); return; }
+      const question = order === 'asc'
+        ? 'Trier cette playlist du plus court au plus long ?'
+        : 'Elle est déjà triée du plus court au plus long : la trier du plus long au plus court ?';
+      if (!confirm(`${question} L'ordre actuel sera perdu.`)) return;
+      await reorder(playlistId, actions, (progress) => { btnSort.textContent = progress; });
       // The page keeps showing the old order until it is loaded again.
-      else location.reload();
+      location.reload();
     } catch (err) {
       alert(`La playlist n'a pas pu être triée : ${err.message}`);
     } finally {
@@ -268,7 +262,7 @@
     }
   });
 
-  bar.append(btnOrder, btnSort);
+  bar.append(btnSort);
 
   // Right under the header's Play all, save, edit and share buttons. The
   // header was rebuilt as a view model, and the older renderer is still

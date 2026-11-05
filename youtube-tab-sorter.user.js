@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.16.2
+// @version      1.16.3
 // @description  Track and sort your YouTube videos by duration in a playlist-like panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -1446,6 +1446,8 @@
   const ICON_SKIP_KEEP = 'M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z';
   const ICON_EXPORT = 'M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9h-4v4h-2v-4H9V9h4V5h2v4h4v2z';
   const ICON_IMPORT = 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z';
+  // Seen from YouTube, the same import is the playlist leaving for the list.
+  const ICON_SEND = 'M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z';
   const ICON_CLEAR = 'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z';
   const ICON_AUTOPLAY = 'M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z';
   const ICON_CLOSE = 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z';
@@ -1474,7 +1476,7 @@
   // ---------------------------------------------------------------------------
   // Import in one click, from YouTube's own playlist panel and playlist page
   // ---------------------------------------------------------------------------
-  const IMPORT_HERE_TITLE = 'Importer les vidéos de cette playlist dans YouTube Tab Sorter';
+  const IMPORT_HERE_TITLE = 'Exporter les vidéos de cette playlist vers YouTube Tab Sorter';
 
   // Where the playlist panel keeps loop and shuffle, newest layout first.
   const PANEL_ROW_SELECTORS = [
@@ -1530,7 +1532,7 @@
   importInPanel.setAttribute('style', `all:unset; box-sizing:border-box; flex:none; width:40px; height:40px;
     border-radius:50%; display:inline-flex; align-items:center; justify-content:center; cursor:pointer; color:inherit;`);
   importInPanel.title = IMPORT_HERE_TITLE;
-  importInPanel.appendChild(makeSvgIcon(ICON_IMPORT));
+  importInPanel.appendChild(makeSvgIcon(ICON_SEND));
   importInPanel.addEventListener('mouseover', () => { importInPanel.style.background = 'rgba(128,128,128,0.2)'; });
   importInPanel.addEventListener('mouseout', () => { importInPanel.style.background = ''; });
   // Any tap in the panel's header folds the panel, except inside YouTube's own
@@ -1548,7 +1550,7 @@
     height:36px; padding:0 16px 0 12px; border-radius:18px; cursor:pointer; white-space:nowrap;
     background:rgba(255,255,255,0.1); color:#fff; font:500 14px/36px Roboto,Arial,sans-serif;`);
   importPill.title = IMPORT_HERE_TITLE;
-  importPill.append(makeSvgIcon(ICON_IMPORT, 20), document.createTextNode('Importer dans Tab Sorter'));
+  importPill.append(makeSvgIcon(ICON_SEND, 20), document.createTextNode('Exporter vers Tab Sorter'));
   importPill.addEventListener('mouseover', () => { importPill.style.background = 'rgba(255,255,255,0.2)'; });
   importPill.addEventListener('mouseout', () => { importPill.style.background = 'rgba(255,255,255,0.1)'; });
   importInHeader.appendChild(importPill);

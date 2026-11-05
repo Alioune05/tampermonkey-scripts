@@ -98,7 +98,7 @@ it lacks, picked among the account's playlists, the playlist of the current page
 or a pasted link (any public or unlisted playlist works). Deleted and private
 videos are skipped, and missing lengths are fetched by the usual sync. The same
 import takes one click from YouTube itself: a button next to the playlist
-panel's loop and shuffle buttons, and "Importer dans Tab Sorter" under the
+panel's loop and shuffle buttons, and "Exporter vers Tab Sorter" under the
 playlist page's own buttons, both reporting what was added in a toast. Mixes
 are endless and generated on the fly, so they get neither.
 
@@ -108,10 +108,10 @@ playlist instead of the list, and the dot turns purple.
 
 ### youtube-playlist-sorter
 
-On a playlist page, two buttons right under the header's Play all, save and share
-buttons sort the playlist by video duration, shortest first unless switched to
-longest first. Should the header not be found, they float in the bottom-right
-corner instead. The playlist itself is
+On a playlist page, a button right under the header's Play all, save and share
+buttons sorts the playlist by video duration, shortest first, or longest first
+when it already is, so clicking it again flips the order. Should the header not
+be found, it floats in the bottom-right corner instead. The playlist itself is
 reordered on the account, through the same private API as the tab sorter's
 export, so it only works on a playlist you own (Watch Later included). Deleted
 and private videos have no length and go to the end; equal lengths keep their
