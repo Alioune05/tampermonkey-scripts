@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Mute Chats
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.1.0
+// @version      1.2.0
 // @description  Mutes, or unmutes, a chosen set of WhatsApp Web chats in one click
 // @match        https://web.whatsapp.com/*
 // @grant        GM_getValue
@@ -260,6 +260,31 @@
     return { ...result, missing: [...left] };
   }
 
+  // Menus and dialogs are mounted when they open, so whatever WhatsApp adds
+  // outside the chat list and the open chat meanwhile is made transparent
+  // before it is painted, and given its opacity back once done. Events are
+  // dispatched, not aimed with a pointer, so they still reach it.
+  async function invisibly(task) {
+    const hidden = new Map();
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.nodeType !== Node.ELEMENT_NODE || hidden.has(node)) continue;
+          if (node.closest('#pane-side, #main, #wamute-bar') || node.querySelector('#pane-side, #main, #wamute-bar')) continue;
+          hidden.set(node, node.style.opacity);
+          node.style.opacity = '0';
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      return await task();
+    } finally {
+      observer.disconnect();
+      for (const [node, opacity] of hidden) node.style.opacity = opacity;
+    }
+  }
+
   function summary({ done, already, failed, missing }, mute) {
     const plural = (n) => (n > 1 ? 's' : '');
     const parts = [`${done} ${mute ? 'coupée' : 'réactivée'}${plural(done)}`];
@@ -370,7 +395,7 @@
     for (const button of [muteButton, unmuteButton]) button.style.opacity = '0.5';
     report(mute ? 'Mise en sourdine…' : 'Réactivation…', false);
     try {
-      const result = await sweep(chats, mute, savedDuration());
+      const result = await invisibly(() => sweep(chats, mute, savedDuration()));
       report(summary(result, mute), result.failed.length > 0 || result.missing.length > 0);
     } catch (err) {
       report(err.message, true);

@@ -170,7 +170,9 @@ WhatsApp offers no API to a userscript, so each chat is muted through its own
 right-click menu (or the chevron its row shows on hover). The duration is picked
 in the submenu that "Mute notifications" opens on hover, or in the dialog older
 versions show, then confirmed. The events of a real mouse are replayed, with the keyboard as a
-fallback, and a chat that fails is listed with the step it failed at. The menu is
+fallback, and a chat that fails is listed with the step it failed at. Whatever
+WhatsApp mounts outside the chat list and the open chat while this runs (the
+menus, the dialog) is kept transparent until it is over. The menu is
 also what tells a chat that is
 already muted, which is then left alone. The chat list only renders the rows on
 screen, so it is scrolled from the top to find each chat, then put back where it
