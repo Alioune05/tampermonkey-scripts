@@ -5,8 +5,8 @@ import { load } from './userscript.mjs';
 const FILE = 'whatsapp-mute-chats.user.js';
 
 const muter = load(FILE, [
-  'normalizeName', 'withChat', 'withoutChat', 'DURATIONS',
-  'MUTE_LABEL', 'UNMUTE_LABEL', 'CONFIRM_LABEL', 'summary',
+  'normalizeName', 'chatEntries', 'sameChat', 'withChat', 'withoutChat', 'renamed', 'matchesQuery',
+  'DURATIONS', 'MUTE_LABEL', 'UNMUTE_LABEL', 'CONFIRM_LABEL', 'summary', 'idOf', 'chatDirectory',
 ]);
 
 test('a chat name is compared without stray spaces or another accent composition', () => {
@@ -15,11 +15,53 @@ test('a chat name is compared without stray spaces or another accent composition
   assert.equal(muter.normalizeName(undefined), '');
 });
 
-test('a chat is listed once, and leaves without touching the others', () => {
-  const chats = muter.withChat(muter.withChat(muter.withChat([], 'Projet A'), ' Projet A '), 'Projet B');
-  assert.deepEqual(chats, ['Projet A', 'Projet B']);
-  assert.deepEqual(muter.withChat(chats, '  '), chats);
-  assert.deepEqual(muter.withoutChat(chats, 'Projet A'), ['Projet B']);
+test('names saved by an older version are read as chats without an id', () => {
+  assert.deepEqual(muter.chatEntries(['Projet A', { id: 'g1@g.us', name: ' Projet B ' }, '', null]),
+    [{ id: null, name: 'Projet A' }, { id: 'g1@g.us', name: 'Projet B' }]);
+  assert.deepEqual(muter.chatEntries(undefined), []);
+});
+
+test('a chat is listed once, by its id when known, and leaves without touching the others', () => {
+  const a = { id: 'a@g.us', name: 'Projet A' };
+  let chats = muter.withChat(muter.withChat([], a), { id: 'a@g.us', name: 'Projet A renommé' });
+  chats = muter.withChat(muter.withChat(chats, { id: null, name: 'Projet B' }), { name: ' Projet B ' });
+  assert.deepEqual(chats, [a, { id: null, name: 'Projet B' }]);
+  assert.deepEqual(muter.withChat(chats, { name: '  ' }), chats);
+  assert.deepEqual(muter.withoutChat(chats, a), [{ id: null, name: 'Projet B' }]);
+  // Two groups may share a name: the id keeps them apart.
+  assert.equal(muter.sameChat({ id: 'a@g.us', name: 'X' }, { id: 'b@g.us', name: 'X' }), false);
+});
+
+test('a renamed group is looked for under its new name', () => {
+  const chats = [{ id: 'a@g.us', name: 'Ancien nom' }, { id: null, name: 'Sans id' }];
+  assert.deepEqual(muter.renamed(chats, [{ id: 'a@g.us', name: 'Nouveau nom' }]),
+    [{ id: 'a@g.us', name: 'Nouveau nom' }, { id: null, name: 'Sans id' }]);
+});
+
+test('the search ignores case and accents', () => {
+  assert.equal(muter.matchesQuery('Équipe Rando', 'equipe'), true);
+  assert.equal(muter.matchesQuery('Équipe Rando', 'RANDO'), true);
+  assert.equal(muter.matchesQuery('Équipe Rando', 'produit'), false);
+});
+
+test('an id is read whether stored as a string or as user and server', () => {
+  assert.equal(muter.idOf('1@g.us'), '1@g.us');
+  assert.equal(muter.idOf({ user: '336', server: 'c.us' }), '336@c.us');
+  assert.equal(muter.idOf({ _serialized: '1@g.us' }), '1@g.us');
+  assert.equal(muter.idOf(undefined), null);
+});
+
+test('the directory names groups by subject and people by contact name, most recent first', () => {
+  const chats = [
+    { id: '1@g.us', t: 10 }, { id: '336@c.us', t: 30, archive: true },
+    { id: 'status@broadcast', t: 50 }, { id: '9@newsletter', t: 40 }, { id: '7@c.us', t: 5 },
+  ];
+  const groups = [{ id: '1@g.us', subject: 'Équipe  Rando' }];
+  const contacts = [{ id: { user: '336', server: 'c.us' }, name: 'Agathe', pushname: 'Aga' }, { id: '7@c.us' }];
+  assert.deepEqual(muter.chatDirectory(chats, groups, contacts), [
+    { id: '336@c.us', name: 'Agathe', group: false, archived: true, t: 30 },
+    { id: '1@g.us', name: 'Équipe Rando', group: true, archived: false, t: 10 },
+  ]);
 });
 
 test('the menu tells a muted chat from an unmuted one', () => {

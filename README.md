@@ -163,9 +163,19 @@ moment it opens.
 On WhatsApp Web, a mute icon sits in the chat list's header, left of its ⋮
 button, and opens a menu that mutes a chosen set of chats in one click
 ("Couper"), for the duration ticked below it (8 hours, a week or always), or
-unmutes them ("Réactiver"). The same menu lists the set: "+ Ajouter la
-discussion ouverte" adds the chat currently open, and × takes one out. Chats are
-known by their name, so renaming a group means adding it again. The header is
+unmutes them ("Réactiver"). The same menu lists the set, × takes one out, and
+"+ Ajouter des discussions" opens a picker of every chat, searchable regardless
+of case and accents, where a click ticks or unticks one. A name typed by hand can
+be added too.
+
+The picker reads WhatsApp's own IndexedDB (`model-storage`: its chats, group
+subjects and contact names), since the chat list only renders the rows on screen.
+It is opened read-only, never created when missing, and closed as soon as
+WhatsApp asks. A chat is saved with its WhatsApp id, and its name is read again
+from that id before every run, so a renamed group is still found. Should the
+database be unreadable, the picker falls back to the chats on screen and names
+alone. Rows are still found by name, as the page shows no id: a contact WhatsApp
+lists by phone number, not by a saved name, is not found. The header is
 recognized by its ⋮ and new-chat buttons; should WhatsApp change them, the icon
 falls back to the bottom-left corner instead of disappearing.
 

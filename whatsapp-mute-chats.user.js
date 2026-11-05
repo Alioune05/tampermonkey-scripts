@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Mute Chats
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.3.0
+// @version      1.4.0
 // @description  Mutes, or unmutes, a chosen set of WhatsApp Web chats in one click
 // @match        https://web.whatsapp.com/*
 // @grant        GM_getValue
@@ -26,20 +26,49 @@
   const CHATS_KEY = 'chats';
   const DURATION_KEY = 'duration';
 
-  // Chats are known by the name the list shows, compared after this, so stray
-  // spaces or another Unicode composition of an accent don't lose a chat.
+  // The list rows are found by the name they show, compared after this, so
+  // stray spaces or another Unicode composition of an accent don't lose a chat.
   function normalizeName(name) {
     return (name || '').normalize('NFC').replace(/\s+/g, ' ').trim();
   }
 
-  function withChat(chats, name) {
-    const normalized = normalizeName(name);
-    return !normalized || chats.includes(normalized) ? chats : [...chats, normalized];
+  // A chat is saved with its WhatsApp id when known, which is what follows a
+  // rename; version 1.3 and older saved bare names.
+  function chatEntries(saved) {
+    return (Array.isArray(saved) ? saved : [])
+      .map(entry => (typeof entry === 'string' ? { id: null, name: entry } : entry))
+      .filter(entry => entry && normalizeName(entry.name))
+      .map(entry => ({ id: entry.id || null, name: normalizeName(entry.name) }));
   }
 
-  function withoutChat(chats, name) {
-    const normalized = normalizeName(name);
-    return chats.filter(chat => chat !== normalized);
+  function sameChat(a, b) {
+    return a.id && b.id ? a.id === b.id : normalizeName(a.name) === normalizeName(b.name);
+  }
+
+  function withChat(chats, chat) {
+    const entry = { id: chat.id || null, name: normalizeName(chat.name) };
+    return !entry.name || chats.some(c => sameChat(c, entry)) ? chats : [...chats, entry];
+  }
+
+  function withoutChat(chats, chat) {
+    return chats.filter(c => !sameChat(c, chat));
+  }
+
+  // The name is read again from the id before every run, so a renamed group
+  // is still found in the list.
+  function renamed(chats, directory) {
+    const names = new Map(directory.filter(c => c.id).map(c => [c.id, c.name]));
+    return chats.map(c => (c.id && names.get(c.id) && names.get(c.id) !== c.name ? { ...c, name: names.get(c.id) } : c));
+  }
+
+  // Accents and case are ignored, so "equipe" finds "Équipe".
+  function matchesQuery(name, query) {
+    const fold = (text) => normalizeName(text).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    return fold(name).includes(fold(query));
+  }
+
+  function savedChats() {
+    return chatEntries(GM_getValue(CHATS_KEY, []));
   }
 
   // The mute dialog lists bare durations, the newer submenu prefixes them.
@@ -220,13 +249,90 @@
     return rows;
   }
 
-  // The header drops emoji into <img>, the list keeps them in the title, so the
-  // list's selected row is read first for a name that matches it later.
-  function openChatName() {
-    const selected = document.querySelector('#pane-side [aria-selected="true"] span[title]');
-    if (selected) return normalizeName(selected.getAttribute('title'));
-    const header = document.querySelector('#main header span[title]') || document.querySelector('#main header span[dir="auto"]');
-    return normalizeName(header?.getAttribute('title') || header?.textContent);
+  // ---------------------------------------------------------------------------
+  // Every chat, from WhatsApp's own database
+  // ---------------------------------------------------------------------------
+  // The list only renders the rows on screen, while WhatsApp keeps all its
+  // chats, with their ids, group subjects and contact names, in IndexedDB.
+  const DB_NAME = 'model-storage';
+
+  // An id is a string in some stores and a { user, server } object in others.
+  function idOf(value) {
+    if (typeof value === 'string') return value;
+    if (value?._serialized) return value._serialized;
+    return value?.user && value?.server ? `${value.user}@${value.server}` : null;
+  }
+
+  // Channels and status updates live outside the chat list, so they can't be
+  // found there to be muted.
+  function chatDirectory(chats, groups, contacts) {
+    const subjects = new Map(groups.map(g => [idOf(g.id), g.subject]));
+    const people = new Map(contacts.map(c => [idOf(c.id), c.name || c.verifiedName || c.pushname]));
+    const seen = new Set();
+    return chats
+      .map(chat => ({ id: idOf(chat.id), chat }))
+      .filter(({ id }) => id && !/@(broadcast|newsletter)$/.test(id) && !seen.has(id) && seen.add(id))
+      .map(({ id, chat }) => ({
+        id,
+        name: normalizeName(subjects.get(id) || people.get(id) || chat.name || chat.formattedTitle),
+        group: id.endsWith('@g.us'),
+        archived: !!chat.archive,
+        t: Number(chat.t) || 0,
+      }))
+      .filter(entry => entry.name)
+      .sort((a, b) => b.t - a.t);
+  }
+
+  function readStore(db, name) {
+    return new Promise(resolve => {
+      if (!db.objectStoreNames.contains(name)) return resolve([]);
+      const request = db.transaction(name, 'readonly').objectStore(name).getAll();
+      request.onsuccess = () => resolve(request.result || []);
+      request.onerror = () => resolve([]);
+    });
+  }
+
+  // Opening a database that does not exist would create it empty, at a
+  // version WhatsApp would then never upgrade, so it is only opened when
+  // listed, and an upgrade is aborted. It is closed as soon as WhatsApp asks.
+  async function openModelStorage() {
+    if (!indexedDB.databases) return null;
+    if (!(await indexedDB.databases()).some(db => db.name === DB_NAME)) return null;
+    return new Promise(resolve => {
+      const request = indexedDB.open(DB_NAME);
+      request.onupgradeneeded = () => request.transaction.abort();
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => db.close();
+        resolve(db);
+      };
+      request.onerror = () => resolve(null);
+      request.onblocked = () => resolve(null);
+    });
+  }
+
+  // Null when the database can't be read, in which case only the rows on
+  // screen are offered.
+  async function allChats() {
+    let db = null;
+    try {
+      db = await openModelStorage();
+      if (!db) return null;
+      const [chats, groups, contacts] = await Promise.all(['chat', 'group-metadata', 'contact'].map(name => readStore(db, name)));
+      const directory = chatDirectory(chats, groups, contacts);
+      return directory.length ? directory : null;
+    } catch (_) {
+      return null;
+    } finally {
+      db?.close();
+    }
+  }
+
+  function visibleChats() {
+    const seen = new Set();
+    return chatRows()
+      .filter(({ name }) => name && !seen.has(name) && seen.add(name))
+      .map(({ name }) => ({ id: null, name, group: false, archived: false }));
   }
 
   const SCROLL_MS = 300;
@@ -351,7 +457,7 @@
     return el;
   }
 
-  function menuItem(text, onClick, { checked = false, dimmed = false } = {}) {
+  function menuItem(text, onClick, { checked = false, dimmed = false, detail = '' } = {}) {
     const item = hoverable(document.createElement('div'));
     item.setAttribute('role', 'button');
     item.setAttribute('style', ITEM_STYLE + (dimmed ? ' opacity:0.5;' : ''));
@@ -359,6 +465,12 @@
     label.textContent = text;
     label.setAttribute('style', 'all:unset; overflow:hidden; text-overflow:ellipsis;');
     item.append(label);
+    if (detail) {
+      const note = document.createElement('span');
+      note.textContent = detail;
+      note.setAttribute('style', 'all:unset; margin-left:auto; font-size:12px; color:#8696a0;');
+      item.append(note);
+    }
     if (checked) {
       const mark = document.createElement('span');
       mark.textContent = '✓';
@@ -382,25 +494,85 @@
     return el;
   }
 
-  function chatEntry(name) {
-    const entry = menuItem(name, () => {});
+  function chatEntry(chat) {
+    const entry = menuItem(chat.name, () => {});
     entry.style.cursor = 'default';
     const remove = hoverable(document.createElement('span'));
     remove.textContent = '×';
     remove.title = 'Retirer de la liste';
     remove.setAttribute('style', 'all:unset; padding:0 6px; border-radius:50%; font-size:18px; color:#8696a0; cursor:pointer;');
     remove.addEventListener('click', () => {
-      GM_setValue(CHATS_KEY, withoutChat(GM_getValue(CHATS_KEY, []), name));
+      GM_setValue(CHATS_KEY, withoutChat(savedChats(), chat));
       render();
     });
     entry.append(remove);
     return entry;
   }
 
+  // The menu has two views: the actions, and the picker that adds chats.
+  let view = 'main';
   let running = false;
+  let directory = null;
+  let loading = false;
+
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.placeholder = 'Rechercher une discussion';
+  search.setAttribute('style', `all:unset; box-sizing:border-box; display:block; margin:4px 16px 8px; padding:8px 12px;
+    border-radius:8px; background:#2e2f2f; color:#e9edef; ${FONT}`);
+  search.addEventListener('input', renderResults);
+  // WhatsApp's own shortcuts listen on the page and must not see the typing.
+  for (const type of ['keydown', 'keypress', 'keyup']) search.addEventListener(type, (event) => event.stopPropagation());
+
+  const results = document.createElement('div');
+  results.setAttribute('style', 'all:unset; display:flex; flex-direction:column; max-height:50vh; overflow-y:auto;');
+
+  // Rendering thousands of contacts would freeze the menu, and the search is
+  // how one is reached past these.
+  const PICKER_LIMIT = 200;
+
+  function renderResults() {
+    const query = normalizeName(search.value);
+    const saved = savedChats();
+    const chats = directory || [];
+    const items = chats.filter(chat => !query || matchesQuery(chat.name, query)).slice(0, PICKER_LIMIT).map(chat =>
+      menuItem(chat.name, () => toggle(chat), {
+        checked: saved.some(s => sameChat(s, chat)),
+        detail: chat.archived ? 'archivée' : chat.group ? 'groupe' : '',
+      }));
+    // A name typed by hand covers a chat the database or the screen missed.
+    if (query && !chats.some(chat => chat.name.toLowerCase() === query.toLowerCase())) {
+      items.push(menuItem(`Ajouter « ${query} »`, () => toggle({ id: null, name: query }),
+        { checked: saved.some(s => sameChat(s, { id: null, name: query })) }));
+    }
+    if (!items.length) items.push(heading(loading ? 'Chargement…' : 'Aucune discussion trouvée'));
+    results.replaceChildren(...items);
+  }
+
+  function toggle(chat) {
+    const saved = savedChats();
+    GM_setValue(CHATS_KEY, saved.some(s => sameChat(s, chat)) ? withoutChat(saved, chat) : withChat(saved, chat));
+    renderResults();
+  }
+
+  async function openPicker() {
+    view = 'picker';
+    search.value = '';
+    loading = true;
+    render();
+    search.focus();
+    directory = await allChats() || visibleChats();
+    loading = false;
+    if (view === 'picker') renderResults();
+  }
 
   function render() {
-    const chats = GM_getValue(CHATS_KEY, []);
+    if (view === 'picker') {
+      menu.replaceChildren(menuItem('← Retour', () => { view = 'main'; render(); }), search, results, status);
+      renderResults();
+      return;
+    }
+    const chats = savedChats();
     const duration = savedDuration();
     const count = `${chats.length} discussion${chats.length > 1 ? 's' : ''}`;
     menu.replaceChildren(
@@ -415,7 +587,7 @@
       separator(),
       heading('Discussions'),
       ...chats.map(chatEntry),
-      menuItem('+ Ajouter la discussion ouverte', addOpenChat),
+      menuItem('+ Ajouter des discussions', openPicker),
       status,
     );
   }
@@ -433,23 +605,20 @@
     }, isError ? 15000 : 5000);
   }
 
-  function addOpenChat() {
-    const name = openChatName();
-    if (!name) return report('Ouvre d\'abord une discussion.', true);
-    GM_setValue(CHATS_KEY, withChat(GM_getValue(CHATS_KEY, []), name));
-    render();
-    report(`« ${name} » ajoutée.`, false);
-  }
-
   async function run(mute) {
     if (running) return;
-    const chats = GM_getValue(CHATS_KEY, []);
+    let chats = savedChats();
     if (!chats.length) return report('Aucune discussion dans la liste.', true);
     running = true;
     render();
     report(mute ? 'Mise en sourdine…' : 'Réactivation…', false);
     try {
-      const result = await invisibly(() => sweep(chats, mute, savedDuration()));
+      const fresh = await allChats();
+      if (fresh) {
+        chats = renamed(chats, fresh);
+        GM_setValue(CHATS_KEY, chats);
+      }
+      const result = await invisibly(() => sweep(chats.map(chat => chat.name), mute, savedDuration()));
       report(summary(result, mute), result.failed.length > 0 || result.missing.length > 0);
     } catch (err) {
       report(err.message, true);
@@ -460,6 +629,7 @@
   }
 
   function showMenu() {
+    view = 'main';
     render();
     menu.style.display = 'flex';
     const rect = button.getBoundingClientRect();
