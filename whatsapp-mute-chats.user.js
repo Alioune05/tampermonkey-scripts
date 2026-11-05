@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Mute Chats
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.0.0
+// @version      1.1.0
 // @description  Mutes, or unmutes, a chosen set of WhatsApp Web chats in one click
 // @match        https://web.whatsapp.com/*
 // @grant        GM_getValue
@@ -93,51 +93,112 @@
     return findByText(MUTE_LABEL) || findByText(UNMUTE_LABEL);
   }
 
+  function pressKey(el, key, keyCode) {
+    el.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, keyCode, bubbles: true, cancelable: true }));
+  }
+
   function closeMenu() {
-    (document.activeElement || document.body).dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    pressKey(document.activeElement || document.body, 'Escape', 27);
+  }
+
+  // The text sits in a span, while the handler may be on the menu item around
+  // it, which a hover only reaches when dispatched on the item itself.
+  function itemOf(el) {
+    return el.closest('[role="menuitem"], [role="menuitemradio"], [role="radio"], [role="button"], button, li') || el;
+  }
+
+  // React reads hovers from bubbling over/move events, and some of WhatsApp's
+  // menus act on the press rather than on the click, so a real mouse's whole
+  // sequence is replayed. `view` is left out: the sandbox's window is a proxy
+  // that the event constructors refuse.
+  function mouse(el, types, button = 0) {
+    const rect = el.getBoundingClientRect();
+    const init = {
+      bubbles: true, cancelable: true, composed: true, button,
+      clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
+      pointerType: 'mouse', isPrimary: true,
+    };
+    for (const type of types) {
+      const EventType = type.startsWith('pointer') ? PointerEvent : MouseEvent;
+      el.dispatchEvent(new EventType(type, init));
+    }
+  }
+
+  const hover = (el) => mouse(el, ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointermove', 'mousemove']);
+
+  function press(el) {
+    hover(el);
+    mouse(el, ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']);
   }
 
   const MENU_TIMEOUT = 2000;
+  const SUBMENU_TIMEOUT = 800;
   const CONFIRM_TIMEOUT = 1000;
   const STEP_MS = 400;
 
-  async function openMenu(row) {
-    const rect = row.getBoundingClientRect();
-    row.dispatchEvent(new MouseEvent('contextmenu', {
-      bubbles: true, cancelable: true, button: 2,
-      clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
-    }));
+  // Dispatched on the name, the deepest element of the row, so it bubbles
+  // through whichever ancestor holds the handler.
+  async function openMenu(title, row) {
+    hover(title);
+    mouse(title, ['contextmenu'], 2);
     const option = await waitFor(menuOption, MENU_TIMEOUT);
     if (option) return option;
     // The chevron a row shows on hover opens the same menu.
-    row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-    const chevron = await waitFor(() => row.querySelector('[data-icon*="down"]')?.closest('button, [role="button"]'), 1000);
-    if (!chevron) return null;
-    chevron.click();
+    const icon = await waitFor(() => row.querySelector('[data-icon*="down"]'), 1000);
+    if (!icon) return null;
+    press(icon.closest('button, [role="button"]') || icon.parentElement);
     return waitFor(menuOption, MENU_TIMEOUT);
   }
 
+  // The duration is a submenu opened by hovering "Mute notifications", or a
+  // dialog in older versions, opened by clicking it.
+  async function openDurations(item, duration) {
+    const find = () => findByText(DURATIONS[duration].pattern);
+    hover(item);
+    let choice = await waitFor(find, SUBMENU_TIMEOUT);
+    if (!choice) {
+      press(item);
+      choice = await waitFor(find, MENU_TIMEOUT);
+    }
+    if (!choice) {
+      item.focus?.();
+      pressKey(item, 'ArrowRight', 39);
+      choice = await waitFor(find, SUBMENU_TIMEOUT);
+    }
+    return choice;
+  }
+
+  // An option still on screen after the press ignored it, and the keyboard,
+  // which these menus also follow, is tried instead.
+  async function choose(el) {
+    const item = itemOf(el);
+    press(item);
+    if (await waitFor(() => !isShown(item), SUBMENU_TIMEOUT)) return;
+    item.focus?.();
+    pressKey(item, 'Enter', 13);
+  }
+
   // Resolves to 'done', or 'already' when the chat was in that state.
-  async function setMuted(row, mute, duration) {
-    const option = await openMenu(row);
+  async function setMuted(title, row, mute, duration) {
+    const option = await openMenu(title, row);
     if (!option) throw new Error('menu introuvable');
     if (UNMUTE_LABEL.test(option.textContent.trim()) === mute) {
       closeMenu();
       await sleep(STEP_MS);
       return 'already';
     }
-    option.click();
     if (mute) {
-      const choice = await waitFor(() => findByText(DURATIONS[duration].pattern), MENU_TIMEOUT);
+      const choice = await openDurations(itemOf(option), duration);
       if (!choice) {
         closeMenu();
         throw new Error('durée introuvable');
       }
-      choice.click();
+      await choose(choice);
       // Only the dialog version asks for a confirmation, the submenu does not.
-      const confirm = await waitFor(() => findByText(CONFIRM_LABEL)?.closest('button, [role="button"]'), CONFIRM_TIMEOUT);
-      confirm?.click();
+      const confirm = await waitFor(() => findByText(CONFIRM_LABEL), CONFIRM_TIMEOUT);
+      if (confirm) await choose(confirm);
+    } else {
+      await choose(option);
     }
     await sleep(STEP_MS);
     return 'done';
@@ -151,7 +212,7 @@
     const rows = [];
     for (const title of document.querySelectorAll('#pane-side span[title]')) {
       const row = title.closest('[role="listitem"], [role="row"]');
-      if (row && !rows.some(r => r.row === row)) rows.push({ row, name: normalizeName(title.getAttribute('title')) });
+      if (row && !rows.some(r => r.row === row)) rows.push({ row, title, name: normalizeName(title.getAttribute('title')) });
     }
     return rows;
   }
@@ -179,12 +240,12 @@
     await sleep(SCROLL_MS);
     try {
       for (;;) {
-        for (const { row, name } of chatRows()) {
+        for (const { row, title, name } of chatRows()) {
           if (!left.delete(name)) continue;
           try {
-            result[await setMuted(row, mute, duration)]++;
-          } catch (_) {
-            result.failed.push(name);
+            result[await setMuted(title, row, mute, duration)]++;
+          } catch (err) {
+            result.failed.push(`${name} (${err.message})`);
           }
         }
         const before = pane.scrollTop;
