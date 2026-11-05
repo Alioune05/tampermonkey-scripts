@@ -269,6 +269,23 @@ test('an unknown video with no cursor starts at the end the caller asked for', (
   assert.equal(nav.prevItem(items, 'zzz', 'asc').vid, 'c');
 });
 
+test('the header tells where the video stands, what comes next and how long the list lasts', () => {
+  const { queueSummary, formatTotal } = load(
+    FILE,
+    ['readCursor', 'locate', 'nextItem', 'queueSummary', 'formatTotal'],
+    { CURSOR_KEY, ...fakeStorage() },
+  );
+  const items = [{ vid: 'a', duration: 100 }, { vid: 'b', duration: null }, { vid: 'c', duration: 3700 }];
+  assert.deepEqual(queueSummary(items, 'a', 'asc'), { position: 1, total: 3, next: items[1], seconds: 3800 });
+  assert.equal(queueSummary(items, 'c', 'asc').next.vid, 'a', 'the last one is followed by the first');
+  assert.deepEqual(queueSummary(items, null, 'asc'), { position: null, total: 3, next: items[0], seconds: 3800 },
+    'off a video page, the list starts at the top');
+  assert.equal(queueSummary([items[0]], 'a', 'asc').next, null, 'a video is never its own next one');
+  assert.equal(queueSummary([items[1]], null, 'asc').seconds, null, 'no known length, no total');
+  assert.equal(formatTotal(3800), '1h 03m');
+  assert.equal(formatTotal(125), '2m 05s');
+});
+
 test('a corrupt cursor record is ignored instead of throwing', () => {
   const nav = navigation({ [CURSOR_KEY]: 'not json' });
   assert.equal(nav.readCursor('b', 'asc'), null);

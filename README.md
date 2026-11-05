@@ -28,8 +28,17 @@ browser once it is pushed **and** `@version` has been bumped.
 
 ### youtube-tab-sorter
 
-Tracks every YouTube video you open and lists them in a floating panel, sorted by
-duration, so a watch list can be drained shortest-first. Durations, titles and
+Tracks every YouTube video you open and lists them in a panel shaped like
+YouTube's own playlist panel, sorted by duration, so a watch list can be drained
+shortest-first.
+
+On a watch page the panel sits in the column on the right, where a playlist
+would, and folds the same way: folded, it shows the next video and where the
+current one stands in the list. Next to a YouTube playlist it starts folded, so
+two long lists are not stacked. In fullscreen a tab on the right edge, which
+comes and goes with the player's controls, opens it as a full-height panel.
+Anywhere else, a button in YouTube's top bar drops it down. Clicking a video in
+it goes through YouTube's router, so fullscreen survives. Durations, titles and
 channels missing from the player are filled in by scraping the watch page in the
 background; the queue lives in shared storage, so it survives navigation and is
 picked up by whichever tab is still open. That storage has no compare-and-swap,
@@ -45,7 +54,7 @@ otherwise take its video with it.
 | `Shift`+`N` | Next video, and remove the current one from the list |
 | `Ctrl`+`N` | Next video, keep the current one in the list |
 | `Shift`+`P` | Previous video |
-| `Escape` | Close the panel |
+| `Escape` | Close the panel in fullscreen or under the top bar |
 
 A video is dropped from the list once the last 15% of it is left to play (at
 least five seconds), and is not tracked again if you reopen it within 10 minutes: that is the outro, and
@@ -69,7 +78,7 @@ once it is over). The player's own ENDED state is polled instead, and trusted on
 when the clock, or that five-second retirement, confirms the video did reach its
 end, so a state left over from the previous video cannot skip the next one.
 
-The dot on the toggle button is green when the current video is tracked, blue when
+The dot in the panel's header (and on its buttons) is green when the current video is tracked, blue when
 it was already watched and is deliberately left out, red when it is neither, gray
 off a video page. Set `DEBUG = true` near the top
 of the file to see why a heuristic (autoplay, ad detection, a fetch) declined.
@@ -87,7 +96,11 @@ break it. Videos YouTube refuses (deleted, private) are skipped and counted.
 The import button does the reverse: it adds to the list the videos of a playlist
 it lacks, picked among the account's playlists, the playlist of the current page,
 or a pasted link (any public or unlisted playlist works). Deleted and private
-videos are skipped, and missing lengths are fetched by the usual sync.
+videos are skipped, and missing lengths are fetched by the usual sync. The same
+import takes one click from YouTube itself: a button next to the playlist
+panel's loop and shuffle buttons, and "Importer dans Tab Sorter" under the
+playlist page's own buttons, both reporting what was added in a toast. Mixes
+are endless and generated on the fly, so they get neither.
 
 Watching a playlist the list was sent to (`/watch?v=…&list=…`) leaves the script
 passive: its videos are not added to the list, autoplay and Shift+N/P follow the
@@ -95,8 +108,10 @@ playlist instead of the list, and the dot turns purple.
 
 ### youtube-playlist-sorter
 
-On a playlist page, a bar in the bottom-right corner sorts the playlist by video
-duration, shortest first unless switched to longest first. The playlist itself is
+On a playlist page, two buttons right under the header's Play all, save and share
+buttons sort the playlist by video duration, shortest first unless switched to
+longest first. Should the header not be found, they float in the bottom-right
+corner instead. The playlist itself is
 reordered on the account, through the same private API as the tab sorter's
 export, so it only works on a playlist you own (Watch Later included). Deleted
 and private videos have no length and go to the end; equal lengths keep their
@@ -106,7 +121,8 @@ the moves that change nothing, so re-sorting a nearly sorted playlist is cheap.
 ### youtube-playlist-auto-remove
 
 While a video is played from a playlist (`/watch?v=…&list=…`), a checkbox in the
-bottom-right corner, "Retirer les vidéos terminées", is ticked per playlist. Once
+playlist panel, next to its loop and shuffle buttons, "Retirer les vidéos
+terminées", is ticked per playlist. Once
 ticked, a finished video is removed from the playlist on the account when you
 move on to another one, or as soon as the player reaches its very end, which
 covers the last video. Finished means its last 15% was reached (at least five
@@ -120,9 +136,8 @@ The removal clicks the video's ⋮ menu in the playlist panel, then its
 YouTube's undo toast shows up. A video that reached its very end is given a few
 seconds for YouTube to move on by itself first. It only works on a playlist you
 own (Watch Later included): elsewhere the menu has no remove option, which shows
-in red next to the box. Mixes, uploads, album playlists and Liked videos (where
-removing would unlike) get no checkbox, and the box is hidden in fullscreen,
-which on YouTube covers the whole page.
+in a toast in the bottom-left corner. Mixes, uploads, album playlists and Liked
+videos (where removing would unlike) get no checkbox.
 
 ### youtube-playback-speed
 

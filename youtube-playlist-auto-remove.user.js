@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Playlist Auto Remove
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.1.1
+// @version      1.2.0
 // @description  Removes a video from the playlist you are watching once it is finished, when ticked for that playlist
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -19,7 +19,8 @@
 (function () {
   'use strict';
 
-  if (document.getElementById('ytpar-bar')) return;
+  if (document.documentElement.hasAttribute('data-ytpar')) return;
+  document.documentElement.setAttribute('data-ytpar', '');
 
   // ---------------------------------------------------------------------------
   // Settings
@@ -225,11 +226,11 @@
         // Left sitting at its end, the video would be queued again by the next
         // poll, and a second click on "Remove" in its stale menu can put it back.
         if (armed && samePending(armed, entry)) armed = null;
+        // YouTube's own toast confirms a removal, so only a failure is reported.
         try {
           await removeViaMenu(entry);
-          report('Vidéo retirée de la playlist', false);
         } catch (err) {
-          report(err.message, true);
+          reportError(err.message);
         }
       }
     } finally {
@@ -283,36 +284,51 @@
   // ---------------------------------------------------------------------------
   const Z = '2147483647';
 
-  const bar = document.createElement('div');
-  bar.id = 'ytpar-bar';
-  bar.setAttribute('style', `all:unset; box-sizing:border-box; position:fixed; bottom:24px; right:24px; z-index:${Z};
-    display:none; align-items:center; gap:10px; padding:8px 12px; border-radius:10px; background:#0f0f0f;
-    border:1px solid #333; box-shadow:0 4px 16px rgba(0,0,0,0.6); color:#fff;
-    font:600 12px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;`);
-  bar.title = 'Une vidéo terminée (il en reste moins de 15 %, au moins 5 s) est retirée de cette playlist '
+  // The box sits in the playlist panel's own row of buttons, right after loop
+  // and shuffle, and folds away with them when the panel is collapsed.
+  const toggle = document.createElement('label');
+  toggle.id = 'ytpar-toggle';
+  toggle.setAttribute('style', `all:unset; box-sizing:border-box; display:inline-flex; align-items:center; gap:8px;
+    height:40px; min-width:0; padding:0 12px 0 8px; border-radius:20px; cursor:pointer; color:inherit;
+    font:500 14px/20px Roboto,Arial,sans-serif; white-space:nowrap;`);
+  toggle.title = 'Une vidéo terminée (il en reste moins de 15 %, au moins 5 s) est retirée de cette playlist '
     + 'quand tu passes à la suivante.';
-
-  const label = document.createElement('label');
-  label.setAttribute('style', 'all:unset; display:flex; align-items:center; gap:6px; cursor:pointer; white-space:nowrap;');
+  toggle.addEventListener('mouseover', () => { toggle.style.background = 'rgba(128,128,128,0.2)'; });
+  toggle.addEventListener('mouseout', () => { toggle.style.background = ''; });
+  // Any tap in the panel's header folds the panel, except inside YouTube's own
+  // menus, and the fallback rows below are outside of them.
+  for (const type of ['click', 'tap', 'mousedown', 'mouseup', 'touchstart', 'touchend']) {
+    toggle.addEventListener(type, e => e.stopPropagation());
+  }
 
   const box = document.createElement('input');
   box.type = 'checkbox';
-  box.setAttribute('style', 'margin:0; width:14px; height:14px; cursor:pointer; accent-color:#ff0000;');
+  box.setAttribute('style', 'margin:0; width:16px; height:16px; flex:none; cursor:pointer; accent-color:#ff0000;');
 
-  label.append(box, document.createTextNode('Retirer les vidéos terminées'));
+  const label = document.createElement('span');
+  label.setAttribute('style', 'overflow:hidden; text-overflow:ellipsis;');
+  label.textContent = 'Retirer les vidéos terminées';
 
-  const status = document.createElement('span');
-  status.setAttribute('style', 'all:unset; display:none; font-weight:400; white-space:nowrap;');
+  toggle.append(box, label);
 
-  bar.append(label, status);
+  // Shaped like YouTube's own toasts, and put inside the fullscreen element
+  // when it is not the whole page, or nothing outside of it would show.
+  const toast = document.createElement('div');
+  toast.setAttribute('style', `all:unset; box-sizing:border-box; position:fixed; left:24px; bottom:24px; z-index:${Z};
+    display:none; max-width:480px; padding:14px 16px; border-radius:8px; box-shadow:0 4px 16px rgba(0,0,0,0.4);
+    font:400 14px/20px Roboto,Arial,sans-serif;`);
 
-  let statusTimer = null;
-  function report(text, isError) {
-    status.textContent = text;
-    status.style.color = isError ? '#ff6b6b' : '#aaa';
-    status.style.display = 'inline';
-    clearTimeout(statusTimer);
-    statusTimer = setTimeout(() => { status.style.display = 'none'; }, isError ? 15000 : 4000);
+  let toastTimer = null;
+  function reportError(text) {
+    const dark = document.documentElement.hasAttribute('dark');
+    toast.style.background = dark ? '#f1f1f1' : '#0f0f0f';
+    toast.style.color = dark ? '#0f0f0f' : '#f1f1f1';
+    toast.textContent = `Vidéo non retirée : ${text}`;
+    const full = document.fullscreenElement;
+    (full && full !== document.documentElement ? full : document.body).appendChild(toast);
+    toast.style.display = 'block';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toast.style.display = 'none'; }, 15000);
   }
 
   box.addEventListener('change', () => {
@@ -323,15 +339,33 @@
     armed = null;
   });
 
-  // YouTube navigates without reloading, so the bar follows the URL, and is put
-  // back whenever YouTube wipes the part of the DOM it lives in. The box is read
-  // again every time since another tab can tick it. YouTube's fullscreen is
-  // the whole page, so a fixed element would stay on top of the video.
+  // Where the panel keeps loop and shuffle, newest layout first. Only the
+  // panel on screen counts: the miniplayer keeps a hidden one of its own.
+  const ROW_SELECTORS = [
+    '#playlist-action-menu #top-level-buttons-computed',
+    '#start-actions',
+    '#playlist-actions',
+  ];
+
+  function actionRow() {
+    const panel = [...document.querySelectorAll('ytd-playlist-panel-renderer')].find(isShown);
+    if (!panel) return null;
+    for (const selector of ROW_SELECTORS) {
+      const row = panel.querySelector(selector);
+      if (row) return row;
+    }
+    return null;
+  }
+
+  // YouTube navigates without reloading and redraws the panel's buttons at
+  // will, so the box follows the URL and is put back whenever it is wiped. It
+  // is read again every time since another tab can tick it.
   function paint() {
-    if (!document.body.contains(bar)) document.body.appendChild(bar);
     const list = watchedPlaylistId();
-    bar.style.display = list && !document.fullscreenElement ? 'flex' : 'none';
-    if (list) box.checked = isEnabled(list);
+    const row = list ? actionRow() : null;
+    if (!row) { toggle.remove(); return; }
+    if (toggle.parentElement !== row) row.appendChild(toggle);
+    box.checked = isEnabled(list);
   }
 
   // `timeupdate` would need re-attaching to every new <video> element, and the
@@ -339,6 +373,5 @@
   const POLL = 500;
 
   paint();
-  document.addEventListener('fullscreenchange', paint);
   setInterval(tick, POLL);
 })();

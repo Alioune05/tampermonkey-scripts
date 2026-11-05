@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Playlist Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.0.0
+// @version      1.1.0
 // @description  Sorts one of your YouTube playlists by video duration, from its page
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -18,7 +18,8 @@
 (function () {
   'use strict';
 
-  if (document.getElementById('ytps-bar')) return;
+  if (document.documentElement.hasAttribute('data-ytps')) return;
+  document.documentElement.setAttribute('data-ytps', '');
 
   // ---------------------------------------------------------------------------
   // YouTube's private API
@@ -205,27 +206,38 @@
   }
 
   const Z = '2147483647';
-  const btnStyle = (primary) => `all:unset; box-sizing:border-box; padding:8px 12px; border-radius:6px; cursor:pointer;
-    font:600 12px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; white-space:nowrap;
-    background:${primary ? '#ff0000' : '#272727'}; color:#fff;`;
+  // Shaped like the header's own round buttons. The header is drawn over the
+  // playlist's blurred thumbnail, light text on a dark backdrop in both themes.
+  const BTN_BG = 'rgba(255,255,255,0.1)';
+  const BTN_HOVER = 'rgba(255,255,255,0.2)';
+  const btnStyle = `all:unset; box-sizing:border-box; display:inline-flex; align-items:center; gap:6px; height:36px;
+    padding:0 16px; border-radius:18px; cursor:pointer; white-space:nowrap; background:${BTN_BG}; color:#fff;
+    font:500 14px/36px Roboto,Arial,sans-serif;`;
 
   const bar = document.createElement('div');
   bar.id = 'ytps-bar';
-  bar.setAttribute('style', `all:unset; box-sizing:border-box; position:fixed; bottom:24px; right:24px; z-index:${Z};
-    display:none; gap:6px; padding:6px; border-radius:10px; background:#0f0f0f; border:1px solid #333;
-    box-shadow:0 4px 16px rgba(0,0,0,0.6);`);
+  const INLINE_BAR = 'all:unset; box-sizing:border-box; display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 0;';
+  // Only when the header can't be found, so the sort is never out of reach.
+  const FLOATING_BAR = `all:unset; box-sizing:border-box; position:fixed; bottom:24px; right:24px; z-index:${Z};
+    display:flex; gap:8px; padding:8px; border-radius:12px; background:#212121; box-shadow:0 4px 16px rgba(0,0,0,0.6);`;
+
+  function makeButton(text, title) {
+    const btn = document.createElement('button');
+    btn.setAttribute('style', btnStyle);
+    btn.textContent = text;
+    btn.title = title;
+    btn.addEventListener('mouseover', () => { btn.style.background = BTN_HOVER; });
+    btn.addEventListener('mouseout', () => { btn.style.background = BTN_BG; });
+    return btn;
+  }
 
   const ORDER_LABELS = { asc: 'Court → long', desc: 'Long → court' };
   let order = 'asc';
 
-  const btnOrder = document.createElement('button');
-  btnOrder.setAttribute('style', btnStyle(false));
-  btnOrder.title = 'Changer le sens du tri';
+  const btnOrder = makeButton('', 'Changer le sens du tri');
 
   const SORT_LABEL = 'Trier par durée';
-  const btnSort = document.createElement('button');
-  btnSort.setAttribute('style', btnStyle(true));
-  btnSort.textContent = SORT_LABEL;
+  const btnSort = makeButton(SORT_LABEL, 'Réordonner la playlist sur ton compte');
 
   function paintOrder() { btnOrder.textContent = ORDER_LABELS[order]; }
   paintOrder();
@@ -258,20 +270,57 @@
 
   bar.append(btnOrder, btnSort);
 
+  // Right under the header's Play all, save, edit and share buttons. The
+  // header was rebuilt as a view model, and the older renderer is still
+  // served at times. Pages left behind stay in the DOM, hidden, with their
+  // own header, hence only the one on screen counts.
+  const HEADER_SPOTS = [
+    'yt-page-header-view-model yt-flexible-actions-view-model',
+    'ytd-playlist-header-renderer .metadata-action-bar',
+  ];
+  // The header is drawn a moment after the navigation: the floating bar only
+  // stands in once it has had the time to show up.
+  const HEADER_GRACE_MS = 3000;
+
+  const isShown = (el) => !!el && el.getClientRects().length > 0;
+
+  function headerSpot() {
+    for (const selector of HEADER_SPOTS) {
+      const spot = [...document.querySelectorAll(selector)].find(isShown);
+      if (spot) return spot;
+    }
+    return null;
+  }
+
+  let lastUrl = location.href;
+  let urlSince = Date.now();
+
   // YouTube navigates without reloading, so the bar follows the URL, and is put
-  // back whenever YouTube wipes the part of the DOM it lives in.
+  // back whenever YouTube redraws the part of the DOM it lives in.
   function update() {
-    if (!document.body.contains(bar)) document.body.appendChild(bar);
-    bar.style.display = currentPlaylistId() ? 'flex' : 'none';
+    if (location.href !== lastUrl) {
+      lastUrl = location.href;
+      urlSince = Date.now();
+    }
+    if (!currentPlaylistId()) { bar.remove(); return; }
+    const spot = headerSpot();
+    if (spot) {
+      if (bar.previousElementSibling !== spot) spot.after(bar);
+      setBarStyle(INLINE_BAR);
+    } else if (Date.now() - urlSince >= HEADER_GRACE_MS) {
+      if (bar.parentElement !== document.body) document.body.appendChild(bar);
+      setBarStyle(FLOATING_BAR);
+    } else {
+      bar.remove();
+    }
+  }
+
+  function setBarStyle(style) {
+    if (bar.getAttribute('style') !== style) bar.setAttribute('style', style);
   }
 
   update();
   document.addEventListener('yt-navigate-finish', update);
   window.addEventListener('popstate', update);
-  let lastUrl = location.href;
-  setInterval(() => {
-    if (location.href === lastUrl && document.body.contains(bar)) return;
-    lastUrl = location.href;
-    update();
-  }, 500);
+  setInterval(update, 500);
 })();

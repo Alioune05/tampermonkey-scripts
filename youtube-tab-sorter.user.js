@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.14.0
-// @description  Track and sort your YouTube videos by duration via a floating panel
+// @version      1.16.0
+// @description  Track and sort your YouTube videos by duration in a playlist-like panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
 // @grant        GM_setValue
@@ -26,7 +26,8 @@
   'use strict';
 
   // Guard against double-injection on SPA navigation
-  if (document.getElementById('yts-btn')) return;
+  if (document.documentElement.hasAttribute('data-yts-ui')) return;
+  document.documentElement.setAttribute('data-yts-ui', '');
 
   // Most of what follows is heuristics over a DOM we don't control, and every
   // heuristic fails silently by design. Flip this to see why.
@@ -457,7 +458,7 @@
     writeSync();
 
     requestRender();
-    updateTotal();
+    updateHeader();
   }
 
   function scheduleCommit() {
@@ -702,7 +703,7 @@
     // this the video is in the list but not on screen until something else
     // happens to redraw it.
     requestRender();
-    updateTotal();
+    updateHeader();
 
     if ((duration == null || titleIsGeneric || isAdPlaying()) && attempt < 15) {
       setTimeout(() => registerCurrentVideo(attempt + 1, run), 1000);
@@ -730,12 +731,13 @@
   const DOT_WATCHED = '#3ea6ff';
   let dotRedTimer = null;
 
+  // The header, the top bar button and the fullscreen tab each carry one.
   function paintDot(color, title) {
-    const dot = document.getElementById('yts-dot');
-    if (!dot) return;
-    dot.style.background = color;
-    dot.style.cursor = color === DOT_WATCHED ? 'pointer' : '';
-    dot.title = title;
+    for (const dot of ui?.dots || []) {
+      dot.style.background = color;
+      dot.style.cursor = color === DOT_WATCHED ? 'pointer' : '';
+      dot.title = title;
+    }
   }
 
   function updateDot() {
@@ -777,55 +779,215 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Panel visibility
+  // Panel placement
   // ---------------------------------------------------------------------------
-  // Mirrored in memory: the Escape handler runs on every keystroke on YouTube,
-  // including every character typed in the search box, and reading GM storage
-  // there costs a synchronous round-trip for nothing.
+  // On a watch page the panel sits in the column on the right, right after
+  // YouTube's own playlist panel, and folds the way that one does. In
+  // fullscreen it slides in from a tab on the right edge. Anywhere else it
+  // drops down from a button in the top bar.
+  //
+  // All of it is mirrored in memory: the Escape handler runs on every
+  // keystroke on YouTube, including every character typed in the search box,
+  // and reading GM storage there costs a synchronous round-trip for nothing.
+  let ui = null;
+  // Unfolded on a watch page, remembered from one page to the next.
   let panelOpen = false;
+  // Next to a YouTube playlist the panel starts folded, so two long lists are
+  // not stacked: this is the playlist it was unfolded beside.
+  let unfoldedBeside = null;
+  // Open in fullscreen or under the top bar, for as long as the mode lasts.
+  let overlayOpen = false;
+  let currentMode = null;
+  // Whether the list itself is on screen, which is what renders are for.
+  let listOpen = false;
+  let panelFolded = false;
+  let layoutKey = '';
 
-  function applyPanelVisibility() {
-    const panel = document.getElementById('yts-panel');
-    const btn = document.getElementById('yts-btn');
-    if (panel) panel.style.display = panelOpen ? 'block' : 'none';
-    if (btn) btn.style.display = panelOpen ? 'none' : 'flex';
+  function isDarkTheme() {
+    return document.documentElement.hasAttribute('dark');
+  }
+
+  function overlayHost() {
+    const full = document.fullscreenElement;
+    return full && full !== document.documentElement ? full : document.body;
+  }
+
+  // YouTube's own playlist panel is always in the watch page, hidden when no
+  // playlist plays, and YouTube moves it between columns as the window
+  // narrows: right after it is the spot that follows those moves.
+  function watchSpot() {
+    if (location.pathname !== '/watch') return null;
+    return document.querySelector('ytd-watch-flexy ytd-playlist-panel-renderer#playlist');
+  }
+
+  function playlistBeside(spot) {
+    if (!spot || spot.hidden || spot.getClientRects().length === 0) return null;
+    return new URLSearchParams(location.search).get('list');
+  }
+
+  function panelMode() {
+    if (document.fullscreenElement) return 'drawer';
+    return watchSpot() ? 'embedded' : 'dropdown';
+  }
+
+  function isFolded(spot) {
+    const list = playlistBeside(spot);
+    return list ? unfoldedBeside !== list : !panelOpen;
   }
 
   function setPanelOpen(open) {
     panelOpen = open;
     GM_setValue(PANEL_KEY, open);
-    applyPanelVisibility();
+    layout();
+  }
+
+  function toggleFold() {
+    const list = playlistBeside(watchSpot());
+    if (list) {
+      unfoldedBeside = unfoldedBeside === list ? null : list;
+      layout();
+    } else {
+      setPanelOpen(!panelOpen);
+    }
+  }
+
+  function setOverlayOpen(open) {
+    overlayOpen = open;
+    layout();
+  }
+
+  // Puts the panel and its buttons where the page wants them, then repaints
+  // whatever the move changed. Cheap enough for the housekeeping poll, which
+  // is what puts everything back after YouTube redraws that part of the page.
+  function layout() {
+    if (!ui) return;
+    const mode = panelMode();
+    if (mode !== currentMode) {
+      currentMode = mode;
+      overlayOpen = false;
+    }
+    const spot = mode === 'embedded' ? watchSpot() : null;
+    const folded = mode === 'embedded' && isFolded(spot);
+    const shown = mode === 'embedded' || overlayOpen;
+
+    if (mode === 'embedded') {
+      if (ui.panel.previousElementSibling !== spot) spot.after(ui.panel);
+    } else if (ui.panel.parentElement !== overlayHost()) {
+      overlayHost().appendChild(ui.panel);
+    }
+    placeTopBarButton(mode);
+    placeSideTab(mode);
+    placeImportButtons();
+
+    let dropdownAt = '';
+    if (mode === 'dropdown' && shown) {
+      const rect = ui.btn.getBoundingClientRect();
+      dropdownAt = `top:${Math.round(rect.bottom + 8)}px; right:${Math.max(8, Math.round(window.innerWidth - rect.right))}px;`
+        + ` max-height:calc(100vh - ${Math.round(rect.bottom + 24)}px);`;
+    }
+    setStyle(ui.panel, S.panel(mode, shown, isDarkTheme()) + dropdownAt);
+    setStyle(ui.header, S.header(mode, folded));
+    setStyle(ui.headTitle, S.headTitle(folded));
+
+    const wasOpen = listOpen;
+    listOpen = shown && !folded;
+    const key = `${mode}|${folded}|${shown}`;
+    if (key !== layoutKey) {
+      layoutKey = key;
+      panelFolded = folded;
+      ui.controls.style.display = folded ? 'none' : 'flex';
+      ui.content.style.display = folded ? 'none' : 'flex';
+      ui.closeBtn.replaceChildren(makeSvgIcon(folded ? ICON_CHEVRON : ICON_CLOSE));
+      ui.closeBtn.title = mode !== 'embedded' ? 'Fermer' : (folded ? 'Déplier' : 'Replier');
+      updateHeader();
+    }
+    if (listOpen && !wasOpen) ui.renderList(true);
+  }
+
+  // Before YouTube's own buttons in the top bar, or in the corner of the page
+  // should the bar ever change. Fullscreen hides the bar along with it.
+  function placeTopBarButton(mode) {
+    const end = document.querySelector('ytd-masthead #end');
+    if (end) {
+      if (ui.btn.parentElement !== end) end.insertBefore(ui.btn, end.querySelector('#buttons'));
+      setStyle(ui.btn, S.topBarBtn(isDarkTheme()));
+    } else {
+      if (ui.btn.parentElement !== document.body) document.body.appendChild(ui.btn);
+      setStyle(ui.btn, S.topBarBtn(true) + S.cornerBtn);
+    }
+    ui.btn.style.display = mode === 'drawer' ? 'none' : 'inline-flex';
+  }
+
+  // In fullscreen the tab comes and goes with the player's own controls, so a
+  // still video is left alone.
+  let autohidePlayer = null;
+  const autohideObserver = new MutationObserver(() => placeSideTab(currentMode));
+
+  function placeSideTab(mode) {
+    const show = mode === 'drawer' && !overlayOpen;
+    if (!show) { ui.side.remove(); return; }
+    if (ui.side.parentElement !== overlayHost()) overlayHost().appendChild(ui.side);
+    const player = document.querySelector('#movie_player');
+    if (player && player !== autohidePlayer) {
+      autohideObserver.disconnect();
+      autohideObserver.observe(player, { attributes: true, attributeFilter: ['class'] });
+      autohidePlayer = player;
+    }
+    const idle = !!player && player.classList.contains('ytp-autohide');
+    ui.side.style.opacity = idle ? '0' : '1';
+    ui.side.style.pointerEvents = idle ? 'none' : 'auto';
   }
 
   // Re-rendering rebuilds the whole list, and the triggers come in bursts: a
   // sync commits every 400ms, and every tab gets the change event. Coalesce to
-  // one rebuild per frame, and skip it entirely while the panel is hidden.
+  // one rebuild per frame, and skip it entirely while the list is hidden.
   let renderQueued = false;
 
   function requestRender() {
-    if (!panelOpen || renderQueued || !renderListFn) return;
+    if (!listOpen || renderQueued || !ui) return;
     renderQueued = true;
     requestAnimationFrame(() => {
       renderQueued = false;
-      renderListFn();
+      ui.renderList();
     });
   }
 
-  function updateTotal() {
-    if (!panelOpen) return;
-    const el = document.getElementById('yts-total');
-    if (!el) return;
-    const items = Object.values(loadStore());
-    const known = items.filter(v => v.duration != null);
-    if (known.length === 0) { el.textContent = ''; return; }
-    const total = known.reduce((sum, v) => sum + v.duration, 0);
+  function formatTotal(total) {
     const h = Math.floor(total / 3600);
     const m = Math.floor((total % 3600) / 60);
     const s = total % 60;
-    const fmt = h > 0
-      ? `${h}h ${String(m).padStart(2, '0')}m`
-      : `${m}m ${String(s).padStart(2, '0')}s`;
-    el.textContent = `· ${fmt} (${items.length} vidéos)`;
+    return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m ${String(s).padStart(2, '0')}s`;
+  }
+
+  // What the header says about the list: where the video on screen stands in
+  // it, the one coming after it, and how long the known part lasts.
+  function queueSummary(items, vid, order) {
+    const { index, present } = vid ? locate(items, vid, order) : { index: -1, present: false };
+    const next = vid ? nextItem(items, vid, order) : items[0] ?? null;
+    const known = items.filter(v => v.duration != null);
+    return {
+      position: present ? index + 1 : null,
+      total: items.length,
+      next: next && next.vid !== vid ? next : null,
+      seconds: known.length > 0 ? known.reduce((sum, v) => sum + v.duration, 0) : null,
+    };
+  }
+
+  // Folded, the header reads like YouTube's: the next video first, then the
+  // list it comes from.
+  function updateHeader() {
+    if (!ui || !ui.panel.isConnected) return;
+    const order = currentOrder();
+    const summary = queueSummary(sortedItems(loadStore(), order), isVideoPage() ? currentVid() : null, order);
+    const nextUp = panelFolded && summary.next;
+    ui.headTitle.textContent = nextUp ? `À suivre : ${summary.next.title}` : PLAYLIST_TITLE;
+    const count = summary.total === 0 ? 'Aucune vidéo'
+      : summary.position ? `${summary.position} / ${summary.total}` : `${summary.total} vidéos`;
+    ui.headInfo.textContent = [
+      nextUp ? PLAYLIST_TITLE : null,
+      count,
+      summary.seconds != null ? formatTotal(summary.seconds) : null,
+    ].filter(Boolean).join(' · ');
   }
 
   // ---------------------------------------------------------------------------
@@ -1128,49 +1290,179 @@
     return { playlistId, added: toAdd.length - skipped, skipped, recreated, sorted };
   }
 
+  // Null when the playlist can't be read.
+  async function importPlaylist(playlistId) {
+    const entries = await playlistEntries(playlistId);
+    if (!entries) return null;
+    const added = mutateStore(draft => importEntries(draft, entries));
+    queueIncompleteVideos();
+    requestRender();
+    updateHeader();
+    return { added: added.length, skipped: entries.length - added.length };
+  }
+
+  function importMessage(result) {
+    if (!result) return 'Playlist introuvable ou privée.';
+    return `${result.added} vidéo(s) ajoutée(s)`
+      + (result.skipped > 0 ? `, ${result.skipped} déjà dans la liste ou indisponible(s).` : '.');
+  }
+
   // ---------------------------------------------------------------------------
   // Inline styles — immune to YouTube's CSS overrides
   // ---------------------------------------------------------------------------
   const Z = '2147483647';
+  const FONT = 'Roboto,Arial,sans-serif';
+
+  // The colours of YouTube's own playlist panel, handed down to every part of
+  // the panel as custom properties. YouTube's own variables are renamed on
+  // every build, so they can't be borrowed. Fullscreen is dark in any theme.
+  const PALETTES = {
+    light: {
+      fg: '#0f0f0f', fg2: '#606060', bg: '#fff', head: '#f2f2f2', line: 'rgba(0,0,0,0.1)',
+      hover: 'rgba(0,0,0,0.05)', active: 'rgba(0,0,0,0.1)', field: 'rgba(0,0,0,0.05)',
+    },
+    dark: {
+      fg: '#f1f1f1', fg2: '#aaa', bg: '#0f0f0f', head: '#212121', line: 'rgba(255,255,255,0.2)',
+      hover: 'rgba(255,255,255,0.1)', active: 'rgba(255,255,255,0.15)', field: 'rgba(255,255,255,0.1)',
+    },
+    drawer: {
+      fg: '#f1f1f1', fg2: '#aaa', bg: 'rgba(15,15,15,0.95)', head: 'rgba(255,255,255,0.06)', line: 'rgba(255,255,255,0.15)',
+      hover: 'rgba(255,255,255,0.1)', active: 'rgba(255,255,255,0.15)', field: 'rgba(255,255,255,0.1)',
+    },
+  };
+
+  const paletteVars = (palette) => Object.entries(palette).map(([key, value]) => `--yts-${key}:${value};`).join(' ');
+
+  const ELLIPSIS = 'white-space:nowrap; overflow:hidden; text-overflow:ellipsis;';
 
   const S = {
-    btn: `all:unset; box-sizing:border-box; position:fixed; top:70px; right:16px; z-index:${Z};
-          display:flex; align-items:center; gap:5px; padding:6px 12px; border-radius:6px;
-          background:#ff0000; color:#fff; font:600 12px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
-          cursor:pointer; box-shadow:0 2px 8px rgba(0,0,0,0.4); white-space:nowrap;`,
+    panel: (mode, shown, dark) => {
+      const theme = mode === 'drawer' ? 'drawer' : dark ? 'dark' : 'light';
+      const base = `all:unset; box-sizing:border-box; ${paletteVars(PALETTES[theme])}
+        display:${shown ? 'flex' : 'none'}; flex-direction:column; overflow:hidden; text-align:left;
+        color-scheme:${theme === 'light' ? 'light' : 'dark'}; font-family:${FONT}; color:var(--yts-fg); background:var(--yts-bg);`;
+      if (mode === 'embedded') {
+        return `${base} position:relative; width:100%; max-height:min(640px, calc(100vh - 140px)); margin:0 0 24px;
+          border:1px solid var(--yts-line); border-radius:12px;`;
+      }
+      if (mode === 'drawer') {
+        return `${base} position:fixed; top:0; right:0; bottom:0; z-index:${Z}; width:min(420px, 90vw);
+          border-left:1px solid var(--yts-line); backdrop-filter:blur(12px);`;
+      }
+      return `${base} position:fixed; z-index:${Z}; width:400px; max-width:calc(100vw - 16px);
+        border:1px solid var(--yts-line); border-radius:12px; box-shadow:0 4px 32px rgba(0,0,0,0.4);`;
+    },
 
-    panel: `all:unset; box-sizing:border-box; position:fixed; top:120px; right:20px; z-index:${Z};
-            width:380px; background:#0f0f0f; color:#f1f1f1; border:1px solid #333; border-radius:10px;
-            font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
-            box-shadow:0 8px 28px rgba(0,0,0,0.7); overflow:hidden; display:none;`,
+    header: (mode, folded) => `display:block; flex:none; padding:12px 6px ${folded ? 12 : 0}px 16px;
+      background:var(--yts-head); cursor:${mode === 'embedded' ? 'pointer' : 'default'};`,
 
-    header: `display:flex; align-items:center; justify-content:space-between;
-             padding:12px 14px; border-bottom:1px solid #272727;`,
+    headTitle: (folded) => `font:700 ${folded ? '16px/22px' : '20px/28px'} ${FONT}; color:var(--yts-fg); ${ELLIPSIS}`,
 
-    title: `font-size:14px; font-weight:600; color:#f1f1f1; margin:0;`,
+    headInfo: `display:flex; align-items:center; gap:6px; min-width:0; margin-top:4px;
+      font:400 14px/20px ${FONT}; color:var(--yts-fg2);`,
 
-    closeBtn: `all:unset; cursor:pointer; color:#888; font-size:18px; line-height:1; padding:2px;`,
+    iconBtn: `all:unset; box-sizing:border-box; flex:none; width:40px; height:40px; border-radius:50%;
+      display:inline-flex; align-items:center; justify-content:center; cursor:pointer; color:var(--yts-fg);`,
 
-    list: `max-height:340px; overflow-y:auto; border-top:1px solid #272727;`,
+    controls: 'display:flex; flex-wrap:wrap; align-items:center; margin:4px 0 8px -8px;',
 
-    item: `display:flex; align-items:center; gap:10px; padding:8px 14px;
-           border-bottom:1px solid #1a1a1a; text-decoration:none; color:#f1f1f1;`,
+    content: 'display:flex; flex-direction:column; flex:1; min-height:0;',
 
-    itemCurrent: `display:flex; align-items:center; gap:10px; padding:8px 14px;
-                  border-bottom:1px solid #1a1a1a; text-decoration:none; color:#f1f1f1; background:#1e1e1e;`,
+    search: `all:unset; box-sizing:border-box; width:100%; height:36px; padding:0 14px; border-radius:18px;
+      background:var(--yts-field); color:var(--yts-fg); font:400 14px/36px ${FONT};`,
 
-    thumb: `width:48px; height:27px; border-radius:3px; object-fit:cover; flex-shrink:0; background:#272727;`,
+    list: 'flex:1; min-height:0; overflow-y:auto; padding:4px 0 8px;',
 
-    info: `flex:1; min-width:0; overflow:hidden;`,
+    item: (current) => `display:flex; align-items:center; padding:4px 8px 4px 0; text-decoration:none; cursor:pointer;
+      color:var(--yts-fg); background:${current ? 'var(--yts-active)' : 'transparent'};`,
 
-    itemTitle: `font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:#f1f1f1;`,
+    index: `flex:none; width:24px; text-align:center; font:400 12px/15px ${FONT}; color:var(--yts-fg2);`,
 
-    duration: `font-size:11px; color:#aaa; margin-top:2px;`,
+    thumb: `position:relative; flex:none; width:100px; height:56px; margin-right:8px; border-radius:8px;
+      overflow:hidden; background:var(--yts-field);`,
 
-    durationUnknown: `font-size:11px; color:#555; margin-top:2px; font-style:italic;`,
+    thumbImg: 'display:block; width:100%; height:100%; object-fit:cover;',
 
-    empty: `padding:16px; text-align:center; color:#555; font-size:12px; line-height:1.5;`,
+    badge: `position:absolute; right:4px; bottom:4px; padding:0 4px; border-radius:4px;
+      background:rgba(0,0,0,0.6); color:#fff; font:500 12px/18px ${FONT};`,
+
+    info: 'flex:1; min-width:0;',
+
+    itemTitle: `font:500 14px/20px ${FONT}; color:var(--yts-fg); max-height:40px; overflow:hidden;
+      display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; word-break:break-word;`,
+
+    channel: `margin-top:4px; font:400 12px/18px ${FONT}; color:var(--yts-fg2); ${ELLIPSIS}`,
+
+    delBtn: `all:unset; box-sizing:border-box; flex:none; width:32px; height:32px; border-radius:50%;
+      display:inline-flex; align-items:center; justify-content:center; cursor:pointer; color:var(--yts-fg2);
+      visibility:hidden;`,
+
+    empty: `padding:24px 16px; text-align:center; color:var(--yts-fg2); font:400 14px/20px ${FONT};`,
+
+    dialog: `display:none; flex:none; flex-direction:column; gap:8px; padding:4px 16px 8px;
+      font:400 12px/16px ${FONT}; color:var(--yts-fg2);`,
+
+    field: `box-sizing:border-box; flex:1; min-width:0; height:36px; padding:0 12px; border-radius:8px;
+      border:1px solid var(--yts-line); background:var(--yts-field); color:var(--yts-fg); font:400 14px ${FONT}; outline:none;`,
+
+    choice: `all:unset; box-sizing:border-box; flex:none; height:36px; padding:0 16px; border-radius:18px; cursor:pointer;
+      background:var(--yts-field); color:var(--yts-fg); font:500 14px/36px ${FONT}; white-space:nowrap;`,
+
+    dot: `display:inline-block; flex:none; width:8px; height:8px; border-radius:50%; background:#555;`,
+
+    topBarBtn: (dark) => `all:unset; box-sizing:border-box; position:relative; flex:none; width:40px; height:40px;
+      margin-right:8px; border-radius:50%; align-items:center; justify-content:center; cursor:pointer;
+      color:${dark ? '#f1f1f1' : '#0f0f0f'};`,
+
+    // Should the top bar ever change, the button falls back to the corner.
+    cornerBtn: ` position:fixed; top:64px; right:16px; z-index:${Z}; margin:0; background:#212121;
+      box-shadow:0 2px 8px rgba(0,0,0,0.4);`,
+
+    sideTab: `all:unset; box-sizing:border-box; position:fixed; top:50%; right:0; z-index:${Z};
+      transform:translateY(-50%); display:flex; flex-direction:column; align-items:center; gap:8px;
+      padding:14px 8px; border-radius:12px 0 0 12px; background:rgba(28,28,28,0.9); color:#f1f1f1;
+      cursor:pointer; transition:opacity 0.25s;`,
   };
+
+  // Rewriting an unchanged style would restyle the element every second, and
+  // drop a hover background set in between.
+  const appliedStyles = new WeakMap();
+
+  function setStyle(el, style) {
+    if (appliedStyles.get(el) === style) return;
+    appliedStyles.set(el, style);
+    el.setAttribute('style', style);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Icons
+  // ---------------------------------------------------------------------------
+  // ASC  = rising bars + arrow down (short to long)
+  const ICON_ASC = 'M4 6h8v2H4zm0 4h12v2H4zm0 4h16v2H4zm11 4l4-4h-3v-3h-2v3h-3z';
+  // DESC = falling bars + arrow up (long to short)
+  const ICON_DESC = 'M4 6h16v2H4zm0 4h12v2H4zm0 4h8v2H4zm11-6l-4 4h3v3h2v-3h3z';
+  const ICON_PREV = 'M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z';
+  const ICON_SKIP_REMOVE = 'M4 18l8.5-6L4 6v12zm9 0l8.5-6L13 6v12z';
+  const ICON_SKIP_KEEP = 'M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z';
+  const ICON_EXPORT = 'M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9h-4v4h-2v-4H9V9h4V5h2v4h4v2z';
+  const ICON_IMPORT = 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z';
+  const ICON_CLEAR = 'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z';
+  const ICON_AUTOPLAY = 'M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z';
+  const ICON_CLOSE = 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z';
+  const ICON_CHEVRON = 'M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z';
+
+  function makeSvgIcon(pathD, size = 24) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'currentColor');
+    svg.style.pointerEvents = 'none';
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', pathD);
+    svg.appendChild(path);
+    return svg;
+  }
 
   // ---------------------------------------------------------------------------
   // Inject keyframe animation (textContent = safe, no Trusted Types issue)
@@ -1180,192 +1472,275 @@
   document.head.appendChild(styleTag);
 
   // ---------------------------------------------------------------------------
+  // Import in one click, from YouTube's own playlist panel and playlist page
+  // ---------------------------------------------------------------------------
+  const IMPORT_HERE_TITLE = 'Importer les vidéos de cette playlist dans YouTube Tab Sorter';
+
+  // Where the playlist panel keeps loop and shuffle, newest layout first.
+  const PANEL_ROW_SELECTORS = [
+    '#playlist-action-menu #top-level-buttons-computed',
+    '#start-actions',
+    '#playlist-actions',
+  ];
+  // Under the playlist page's Play all, save and share buttons, in the header
+  // rebuilt as a view model or in the older renderer still served at times.
+  const HEADER_SPOTS = [
+    'yt-page-header-view-model yt-flexible-actions-view-model',
+    'ytd-playlist-header-renderer .metadata-action-bar',
+  ];
+
+  const isShown = (el) => !!el && el.getClientRects().length > 0;
+
+  // Mixes are endless and made up on the fly: there is no list to read.
+  function importablePlaylist() {
+    if (location.pathname !== '/watch' && location.pathname !== '/playlist') return null;
+    const list = new URLSearchParams(location.search).get('list');
+    return list && !/^RD/.test(list) ? list : null;
+  }
+
+  function panelRow() {
+    const panel = [...document.querySelectorAll('ytd-playlist-panel-renderer')].find(isShown);
+    if (!panel) return null;
+    for (const selector of PANEL_ROW_SELECTORS) {
+      const row = panel.querySelector(selector);
+      if (row) return row;
+    }
+    return null;
+  }
+
+  function headerSpot() {
+    for (const selector of HEADER_SPOTS) {
+      const spot = [...document.querySelectorAll(selector)].find(isShown);
+      if (spot) return spot;
+    }
+    return null;
+  }
+
+  // Round like the panel's loop and shuffle buttons.
+  const importInPanel = document.createElement('button');
+  importInPanel.setAttribute('style', `all:unset; box-sizing:border-box; flex:none; width:40px; height:40px;
+    border-radius:50%; display:inline-flex; align-items:center; justify-content:center; cursor:pointer; color:inherit;`);
+  importInPanel.title = IMPORT_HERE_TITLE;
+  importInPanel.appendChild(makeSvgIcon(ICON_IMPORT));
+  importInPanel.addEventListener('mouseover', () => { importInPanel.style.background = 'rgba(128,128,128,0.2)'; });
+  importInPanel.addEventListener('mouseout', () => { importInPanel.style.background = ''; });
+  // Any tap in the panel's header folds the panel, except inside YouTube's own
+  // menus, and the fallback rows are outside of them.
+  for (const type of ['tap', 'mousedown', 'mouseup', 'touchstart', 'touchend']) {
+    importInPanel.addEventListener(type, e => e.stopPropagation());
+  }
+
+  // Shaped like the header's own buttons, drawn over the playlist's blurred
+  // thumbnail: light text on a dark backdrop in both themes.
+  const importInHeader = document.createElement('div');
+  importInHeader.setAttribute('style', 'all:unset; box-sizing:border-box; display:flex; margin:12px 0 0;');
+  const importPill = document.createElement('button');
+  importPill.setAttribute('style', `all:unset; box-sizing:border-box; display:inline-flex; align-items:center; gap:6px;
+    height:36px; padding:0 16px 0 12px; border-radius:18px; cursor:pointer; white-space:nowrap;
+    background:rgba(255,255,255,0.1); color:#fff; font:500 14px/36px Roboto,Arial,sans-serif;`);
+  importPill.title = IMPORT_HERE_TITLE;
+  importPill.append(makeSvgIcon(ICON_IMPORT, 20), document.createTextNode('Importer dans Tab Sorter'));
+  importPill.addEventListener('mouseover', () => { importPill.style.background = 'rgba(255,255,255,0.2)'; });
+  importPill.addEventListener('mouseout', () => { importPill.style.background = 'rgba(255,255,255,0.1)'; });
+  importInHeader.appendChild(importPill);
+
+  // Shaped like YouTube's own toasts, and put inside the fullscreen element
+  // when it is not the whole page, or nothing outside of it would show.
+  const toast = document.createElement('div');
+  let toastTimer = null;
+
+  function showToast(text) {
+    const dark = isDarkTheme();
+    toast.setAttribute('style', `all:unset; box-sizing:border-box; position:fixed; left:24px; bottom:24px; z-index:${Z};
+      display:block; max-width:480px; padding:14px 16px; border-radius:8px; box-shadow:0 4px 16px rgba(0,0,0,0.4);
+      background:${dark ? '#f1f1f1' : '#0f0f0f'}; color:${dark ? '#0f0f0f' : '#f1f1f1'}; font:400 14px/20px Roboto,Arial,sans-serif;`);
+    toast.textContent = text;
+    overlayHost().appendChild(toast);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.remove(), 6000);
+  }
+
+  let importingHere = false;
+
+  async function importHere(button) {
+    const playlistId = importablePlaylist();
+    if (importingHere || !playlistId) return;
+    importingHere = true;
+    const svg = button.querySelector('svg');
+    if (svg) svg.style.animation = 'yts-spin 0.8s linear infinite';
+    try {
+      showToast(`YouTube Tab Sorter : ${importMessage(await importPlaylist(playlistId))}`);
+    } catch (err) {
+      showToast(`YouTube Tab Sorter : import impossible, ${err.message}`);
+    } finally {
+      importingHere = false;
+      if (svg) svg.style.animation = '';
+    }
+  }
+
+  importInPanel.addEventListener('click', (e) => {
+    e.stopPropagation();
+    importHere(importInPanel);
+  });
+  importPill.addEventListener('click', () => importHere(importPill));
+
+  // Other scripts put their own buttons in the same spots, so being anywhere
+  // after the spot is enough: insisting on the very next place would have two
+  // scripts swap places every second.
+  function placeImportButtons() {
+    const list = importablePlaylist();
+    const row = list && location.pathname === '/watch' ? panelRow() : null;
+    if (!row) importInPanel.remove();
+    else if (importInPanel.parentElement !== row) row.appendChild(importInPanel);
+
+    const spot = list && location.pathname === '/playlist' ? headerSpot() : null;
+    const placed = !!spot && importInHeader.parentElement === spot.parentElement
+      && !!(spot.compareDocumentPosition(importInHeader) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (!spot) importInHeader.remove();
+    else if (!placed) spot.after(importInHeader);
+  }
+
+  // ---------------------------------------------------------------------------
   // Build UI
   // ---------------------------------------------------------------------------
   function buildUI() {
-    // ── Toggle button ─────────────────────────────────────────────────────────
+    const dots = [];
+
+    // A watched video is put back in the list from any of them.
+    function makeDot(extra = '') {
+      const dot = document.createElement('span');
+      dot.setAttribute('style', S.dot + extra);
+      dot.title = 'Vérification...';
+      dot.addEventListener('click', (e) => {
+        const vid = isVideoPage() ? currentVid() : null;
+        if (!isLeftOut(vid)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        restoreWatched(vid);
+      });
+      dots.push(dot);
+      return dot;
+    }
+
+    function makeIconBtn(pathD, title) {
+      const btn = document.createElement('button');
+      btn.setAttribute('style', S.iconBtn);
+      btn.title = title;
+      btn.appendChild(makeSvgIcon(pathD));
+      btn.addEventListener('mouseover', () => { btn.style.background = 'var(--yts-hover)'; });
+      btn.addEventListener('mouseout', () => { btn.style.background = btn.dataset.pressed ? 'var(--yts-active)' : ''; });
+      return btn;
+    }
+
+    // ── Top bar button and fullscreen tab ────────────────────────────────────
     const btn = document.createElement('button');
     btn.id = 'yts-btn';
-    btn.setAttribute('style', S.btn);
+    btn.title = PLAYLIST_TITLE;
+    btn.appendChild(makeSvgIcon(ICON_ASC));
+    btn.appendChild(makeDot('position:absolute; top:6px; right:6px;'));
+    btn.addEventListener('mouseover', () => { btn.style.background = 'rgba(128,128,128,0.2)'; });
+    btn.addEventListener('mouseout', () => { btn.style.background = btn.parentElement === document.body ? '#212121' : ''; });
 
-    const btnIcon = document.createElement('img');
-    btnIcon.src = 'https://www.youtube.com/favicon.ico';
-    btnIcon.setAttribute('style', 'width:14px; height:14px; flex-shrink:0; vertical-align:middle;');
-    btnIcon.alt = '';
-
-    const btnLabel = document.createElement('span');
-    btnLabel.textContent = 'Trier';
-
-    const btnDot = document.createElement('span');
-    btnDot.id = 'yts-dot';
-    btnDot.setAttribute('style', `display:inline-block; width:7px; height:7px; border-radius:50%;
-      background:#555; margin-left:4px; vertical-align:middle; flex-shrink:0;`);
-    btnDot.title = 'Vérification...';
-
-    btn.appendChild(btnIcon);
-    btn.appendChild(btnLabel);
-    btn.appendChild(btnDot);
+    const side = document.createElement('button');
+    side.setAttribute('style', S.sideTab);
+    side.title = PLAYLIST_TITLE;
+    side.append(makeSvgIcon(ICON_ASC), makeDot());
 
     // ── Panel ─────────────────────────────────────────────────────────────────
     const panel = document.createElement('div');
     panel.id = 'yts-panel';
-    panel.setAttribute('style', S.panel);
 
-    // Header
+    // Header: what plays next while folded, the buttons once unfolded.
     const header = document.createElement('div');
-    header.setAttribute('style', S.header);
 
-    const headerLeft = document.createElement('div');
-    headerLeft.setAttribute('style', 'display:flex;align-items:center;gap:8px;');
+    const headTop = document.createElement('div');
+    headTop.setAttribute('style', 'display:flex; align-items:flex-start; gap:4px;');
 
-    const headerTitle = document.createElement('span');
-    headerTitle.setAttribute('style', S.title);
-    headerTitle.textContent = 'YouTube Tab Sorter';
+    const headText = document.createElement('div');
+    headText.setAttribute('style', 'flex:1; min-width:0; padding-top:2px;');
 
-    const headerTotal = document.createElement('span');
-    headerTotal.id = 'yts-total';
-    headerTotal.setAttribute('style', 'font-size:11px; color:#888; white-space:nowrap;');
+    const headTitle = document.createElement('div');
+    headTitle.textContent = PLAYLIST_TITLE;
 
-    headerLeft.appendChild(headerTitle);
-    headerLeft.appendChild(headerTotal);
-    header.appendChild(headerLeft);
+    const headInfoRow = document.createElement('div');
+    headInfoRow.setAttribute('style', S.headInfo);
+    const headInfo = document.createElement('span');
+    headInfo.setAttribute('style', ELLIPSIS);
+    headInfoRow.append(makeDot(), headInfo);
 
-    const closeBtn = document.createElement('button');
-    closeBtn.setAttribute('style', S.closeBtn);
-    closeBtn.textContent = '✕';
-    header.appendChild(closeBtn);
+    headText.append(headTitle, headInfoRow);
+
+    const closeBtn = makeIconBtn(ICON_CLOSE, 'Replier');
+    headTop.append(headText, closeBtn);
 
     // Controls — icon bar
     const controls = document.createElement('div');
-    controls.setAttribute('style', 'display:flex; align-items:center; gap:4px; padding:8px 14px;');
+    controls.setAttribute('style', S.controls);
 
-    const iconBtnStyle = (active) => `all:unset; box-sizing:border-box; width:34px; height:34px;
-      display:flex; align-items:center; justify-content:center; border-radius:6px; cursor:pointer;
-      font-size:16px; transition:background 0.15s;
-      background:${active ? '#ff0000' : '#1e1e1e'}; color:${active ? '#fff' : '#aaa'};`;
-
-    function makeSvgIcon(pathD) {
-      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      svg.setAttribute('width', '16');
-      svg.setAttribute('height', '16');
-      svg.setAttribute('viewBox', '0 0 24 24');
-      svg.setAttribute('fill', 'currentColor');
-      svg.style.pointerEvents = 'none';
-      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      path.setAttribute('d', pathD);
-      svg.appendChild(path);
-      return svg;
-    }
-
-    // ASC  = rising bars + arrow down (short to long)
-    const ICON_ASC  = 'M4 6h8v2H4zm0 4h12v2H4zm0 4h16v2H4zm11 4l4-4h-3v-3h-2v3h-3z';
-    // DESC = falling bars + arrow up (long to short)
-    const ICON_DESC = 'M4 6h16v2H4zm0 4h12v2H4zm0 4h8v2H4zm11-6l-4 4h3v3h2v-3h3z';
-
-    const btnSort = document.createElement('button');
-    btnSort.setAttribute('style', iconBtnStyle(true));
-    btnSort.title = 'Plus courtes en premier';
-    btnSort.appendChild(makeSvgIcon(ICON_ASC));
-
+    const btnSort = makeIconBtn(ICON_ASC, 'Plus courtes en premier');
     // Prev (Shift+P): go to the previous video without removing the current one
-    const btnPrev = document.createElement('button');
-    btnPrev.setAttribute('style', iconBtnStyle(false));
-    btnPrev.title = 'Précédente (Shift+P)';
-    btnPrev.appendChild(makeSvgIcon('M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z'));
-
+    const btnPrev = makeIconBtn(ICON_PREV, 'Précédente (Shift+P)');
     // Skip+Remove (Shift+N): go to next and remove current from list
-    const btnSkipRemove = document.createElement('button');
-    btnSkipRemove.setAttribute('style', iconBtnStyle(false));
-    btnSkipRemove.title = 'Suivante et retirer (Shift+N)';
-    btnSkipRemove.appendChild(makeSvgIcon('M4 18l8.5-6L4 6v12zm9 0l8.5-6L13 6v12z'));
-
+    const btnSkipRemove = makeIconBtn(ICON_SKIP_REMOVE, 'Suivante et retirer (Shift+N)');
     // Skip Keep (Ctrl+N): go to next without removing current from list
-    const btnSkipKeep = document.createElement('button');
-    btnSkipKeep.setAttribute('style', iconBtnStyle(false));
-    btnSkipKeep.title = 'Suivante, garder dans la liste (Ctrl+N)';
-    btnSkipKeep.appendChild(makeSvgIcon('M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z'));
-
+    const btnSkipKeep = makeIconBtn(ICON_SKIP_KEEP, 'Suivante, garder dans la liste (Ctrl+N)');
     const PLAYLIST_BTN_TITLE = 'Envoyer la liste dans une playlist YouTube';
-    const btnPlaylist = document.createElement('button');
-    btnPlaylist.setAttribute('style', iconBtnStyle(false));
-    btnPlaylist.title = PLAYLIST_BTN_TITLE;
-    btnPlaylist.appendChild(makeSvgIcon('M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9h-4v4h-2v-4H9V9h4V5h2v4h4v2z'));
-
+    const btnPlaylist = makeIconBtn(ICON_EXPORT, PLAYLIST_BTN_TITLE);
     const IMPORT_BTN_TITLE = 'Importer les vidéos d\'une playlist YouTube';
-    const btnImport = document.createElement('button');
-    btnImport.setAttribute('style', iconBtnStyle(false));
-    btnImport.title = IMPORT_BTN_TITLE;
-    btnImport.appendChild(makeSvgIcon('M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z'));
-
-    const btnClear = document.createElement('button');
-    btnClear.setAttribute('style', iconBtnStyle(false));
-    btnClear.title = 'Vider la liste';
-    btnClear.appendChild(makeSvgIcon('M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z'));
-
-    const btnAutoplay = document.createElement('button');
-    // Skip-next icon
-    btnAutoplay.appendChild(makeSvgIcon('M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z'));
+    const btnImport = makeIconBtn(ICON_IMPORT, IMPORT_BTN_TITLE);
+    const btnClear = makeIconBtn(ICON_CLEAR, 'Vider la liste');
+    const btnAutoplay = makeIconBtn(ICON_AUTOPLAY, '');
 
     // Read live rather than cached in a local: the setting is shared, and a
     // stale copy made the icon claim the opposite of what autoplay would do.
     function paintAutoplay() {
       const on = GM_getValue(AUTOPLAY_KEY, true);
-      btnAutoplay.setAttribute('style', iconBtnStyle(on));
+      if (on) btnAutoplay.dataset.pressed = 'true';
+      else delete btnAutoplay.dataset.pressed;
+      btnAutoplay.style.background = on ? 'var(--yts-active)' : '';
+      btnAutoplay.style.opacity = on ? '1' : '0.6';
       btnAutoplay.title = on ? 'Autoplay activé' : 'Autoplay désactivé';
     }
     paintAutoplay();
 
     // The list on the left, playback on the right.
-    controls.appendChild(btnSort);
-    controls.appendChild(btnImport);
-    controls.appendChild(btnPlaylist);
-    controls.appendChild(btnClear);
-
     const spacer = document.createElement('div');
     spacer.setAttribute('style', 'flex:1;');
-    controls.appendChild(spacer);
+    controls.append(btnSort, btnImport, btnPlaylist, btnClear, spacer, btnAutoplay, btnPrev, btnSkipRemove, btnSkipKeep);
 
-    controls.appendChild(btnAutoplay);
-    controls.appendChild(btnPrev);
-    controls.appendChild(btnSkipRemove);
-    controls.appendChild(btnSkipKeep);
+    header.append(headTop, controls);
 
     // Opened by the playlist button: pick one of the account's playlists to
     // merge into or overwrite, or name a new one.
     const playlistDialog = document.createElement('div');
-    playlistDialog.setAttribute('style', 'display:none; flex-direction:column; gap:6px; padding:0 14px 10px; font-size:12px; color:#aaa;');
-
-    const fieldStyle = `box-sizing:border-box; flex:1; min-width:0; padding:6px 8px; border-radius:6px;
-      background:#1a1a1a; color:#f1f1f1; border:1px solid #333; font-size:12px; outline:none;`;
-    const choiceBtnStyle = `all:unset; box-sizing:border-box; padding:6px 10px; border-radius:6px; cursor:pointer;
-      background:#1e1e1e; color:#f1f1f1; font-size:12px; white-space:nowrap;`;
+    playlistDialog.setAttribute('style', S.dialog);
 
     function makeRow(...children) {
       const row = document.createElement('div');
-      row.setAttribute('style', 'display:flex; align-items:center; gap:6px;');
+      row.setAttribute('style', 'display:flex; align-items:center; gap:8px;');
       row.append(...children);
       return row;
     }
 
     function makeChoice(label, title, onClick) {
       const choice = document.createElement('button');
-      choice.setAttribute('style', choiceBtnStyle);
+      choice.setAttribute('style', S.choice);
       choice.textContent = label;
       choice.title = title;
-      choice.addEventListener('mouseover', () => { choice.style.background = '#333'; });
-      choice.addEventListener('mouseout',  () => { choice.style.background = '#1e1e1e'; });
+      choice.addEventListener('mouseover', () => { choice.style.background = 'var(--yts-active)'; });
+      choice.addEventListener('mouseout',  () => { choice.style.background = 'var(--yts-field)'; });
       choice.addEventListener('click', onClick);
       return choice;
     }
 
     const playlistSelect = document.createElement('select');
-    playlistSelect.setAttribute('style', fieldStyle);
+    playlistSelect.setAttribute('style', S.field);
     const closeDialog = () => { playlistDialog.style.display = 'none'; };
 
     const nameInput = document.createElement('input');
     nameInput.type = 'text';
     nameInput.placeholder = PLAYLIST_TITLE;
-    nameInput.setAttribute('style', fieldStyle);
+    nameInput.setAttribute('style', S.field);
     nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') runExport('new'); });
 
     const newRow = makeRow(nameInput, makeChoice('Créer', 'Créer la playlist avec la liste', () => runExport('new')));
@@ -1374,7 +1749,6 @@
       makeChoice('Écraser', 'Remplacer tout son contenu par la liste', () => runExport('overwrite')),
     );
     const dialogStatus = document.createElement('div');
-    dialogStatus.setAttribute('style', 'font-size:11px; color:#888;');
 
     playlistDialog.append(
       makeRow(playlistSelect, makeChoice('✕', 'Annuler', closeDialog)),
@@ -1427,20 +1801,19 @@
     // Opened by the import button: the playlist of the current page if there is
     // one, the account's playlists, or a pasted link.
     const importDialog = document.createElement('div');
-    importDialog.setAttribute('style', playlistDialog.getAttribute('style'));
+    importDialog.setAttribute('style', S.dialog);
 
     const importSelect = document.createElement('select');
-    importSelect.setAttribute('style', fieldStyle);
+    importSelect.setAttribute('style', S.field);
     const closeImportDialog = () => { importDialog.style.display = 'none'; };
 
     const linkInput = document.createElement('input');
     linkInput.type = 'text';
     linkInput.placeholder = 'Lien ou ID de la playlist';
-    linkInput.setAttribute('style', fieldStyle);
+    linkInput.setAttribute('style', S.field);
     linkInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') runImport(); });
 
     const importStatus = document.createElement('div');
-    importStatus.setAttribute('style', 'font-size:11px; color:#888;');
 
     importDialog.append(
       makeRow(importSelect, makeChoice('✕', 'Annuler', closeImportDialog)),
@@ -1489,14 +1862,7 @@
       importing = true;
       importStatus.textContent = 'Import en cours…';
       try {
-        const entries = await playlistEntries(playlistId);
-        if (!entries) { importStatus.textContent = 'Playlist introuvable ou privée.'; return; }
-        const added = mutateStore(draft => importEntries(draft, entries));
-        queueIncompleteVideos();
-        renderList();
-        const skipped = entries.length - added.length;
-        importStatus.textContent = `${added.length} vidéo(s) ajoutée(s)`
-          + (skipped > 0 ? `, ${skipped} déjà dans la liste ou indisponible(s).` : '.');
+        importStatus.textContent = importMessage(await importPlaylist(playlistId));
       } finally {
         importing = false;
       }
@@ -1504,13 +1870,11 @@
 
     // Search bar
     const searchRow = document.createElement('div');
-    searchRow.setAttribute('style', 'padding:0 14px 10px;');
+    searchRow.setAttribute('style', 'flex:none; padding:8px 16px 4px;');
     const searchInput = document.createElement('input');
     searchInput.type = 'text';
-    searchInput.placeholder = '🔍 Rechercher une vidéo...';
-    searchInput.setAttribute('style', `all:unset; box-sizing:border-box; width:100%; padding:7px 10px;
-      border-radius:6px; background:#1a1a1a; color:#f1f1f1; font-size:12px;
-      border:1px solid #333; outline:none;`);
+    searchInput.placeholder = 'Rechercher une vidéo...';
+    searchInput.setAttribute('style', S.search);
     searchRow.appendChild(searchInput);
 
     // List
@@ -1518,15 +1882,10 @@
     listEl.setAttribute('style', S.list);
 
     // Assemble
-    panel.appendChild(header);
-    panel.appendChild(controls);
-    panel.appendChild(playlistDialog);
-    panel.appendChild(importDialog);
-    panel.appendChild(searchRow);
-    panel.appendChild(listEl);
-
-    document.body.appendChild(btn);
-    document.body.appendChild(panel);
+    const content = document.createElement('div');
+    content.setAttribute('style', S.content);
+    content.append(playlistDialog, importDialog, searchRow, listEl);
+    panel.append(header, content);
 
     // ── State & events ────────────────────────────────────────────────────────
     let order = currentOrder();
@@ -1541,23 +1900,96 @@
       btnSort.replaceChildren(makeSvgIcon(order === 'asc' ? ICON_ASC : ICON_DESC));
       btnSort.title = order === 'asc' ? 'Plus courtes en premier' : 'Plus longues en premier';
     }
+    updateSortButtons();
+
+    // Laid out like a row of YouTube's playlist panel: its slot (▶ for the one
+    // playing), the thumbnail with the length over it, the title and channel.
+    function renderItem(v, index, isCurrent, syncing) {
+      const a = document.createElement('a');
+      a.href = `/watch?v=${encodeURIComponent(v.vid)}`;
+      a.setAttribute('style', S.item(isCurrent));
+      const rest = isCurrent ? 'var(--yts-active)' : 'transparent';
+
+      const slot = document.createElement('div');
+      slot.setAttribute('style', S.index);
+      slot.textContent = isCurrent ? '▶' : String(index + 1);
+
+      const thumb = document.createElement('div');
+      thumb.setAttribute('style', S.thumb);
+      const img = document.createElement('img');
+      img.src = `https://i.ytimg.com/vi/${encodeURIComponent(v.vid)}/mqdefault.jpg`;
+      img.setAttribute('style', S.thumbImg);
+      img.alt = '';
+      // A long list would otherwise fire one request per row on open.
+      img.loading = 'lazy';
+      const badge = document.createElement('span');
+      badge.setAttribute('style', S.badge);
+      badge.textContent = formatDuration(v.duration);
+      thumb.append(img, badge);
+
+      const info = document.createElement('div');
+      info.setAttribute('style', S.info);
+      const titleEl = document.createElement('div');
+      titleEl.setAttribute('style', S.itemTitle);
+      titleEl.textContent = v.title;
+      titleEl.title = v.title;
+      info.appendChild(titleEl);
+
+      const note = syncing.has(v.vid) || v.sync === 'pending' ? 'sync' : v.sync === 'failed' ? 'échec' : null;
+      const byline = [v.channel, note].filter(Boolean).join(' · ');
+      if (byline) {
+        const channelEl = document.createElement('div');
+        channelEl.setAttribute('style', S.channel);
+        channelEl.textContent = byline;
+        info.appendChild(channelEl);
+      }
+
+      const delBtn = document.createElement('button');
+      delBtn.setAttribute('style', S.delBtn);
+      delBtn.title = 'Retirer de la liste';
+      delBtn.appendChild(makeSvgIcon(ICON_CLOSE, 18));
+      delBtn.addEventListener('mouseover', () => { delBtn.style.color = 'var(--yts-fg)'; delBtn.style.background = 'var(--yts-hover)'; });
+      delBtn.addEventListener('mouseout',  () => { delBtn.style.color = 'var(--yts-fg2)'; delBtn.style.background = ''; });
+      delBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        forgetVideo(v.vid);
+        renderList();
+      });
+
+      a.addEventListener('mouseover', () => { a.style.background = isCurrent ? rest : 'var(--yts-hover)'; delBtn.style.visibility = 'visible'; });
+      a.addEventListener('mouseout',  () => { a.style.background = rest; delBtn.style.visibility = 'hidden'; });
+      // Through YouTube's router, like the next and previous buttons: a plain
+      // link reloads the page, which drops fullscreen. A middle or modified
+      // click still opens a new tab.
+      a.addEventListener('click', (e) => {
+        if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        if (v.vid !== currentVid()) goToVideo(v.vid);
+      });
+
+      a.append(slot, thumb, info, delBtn);
+      return a;
+    }
 
     function renderList(scrollToCurrent = false) {
-      if (!panelOpen) return;
+      if (!listOpen) return;
       const store = loadStore();
       const vid = currentVid();
       const syncing = new Set(loadSync()?.pending || []);
-      const items = sortedItems(store, order).filter(v =>
-        !searchQuery ||
-        v.title.toLowerCase().includes(searchQuery) ||
-        (v.channel || '').toLowerCase().includes(searchQuery)
-      );
+      const items = sortedItems(store, order)
+        .map((v, index) => ({ v, index }))
+        .filter(({ v }) =>
+          !searchQuery ||
+          v.title.toLowerCase().includes(searchQuery) ||
+          (v.channel || '').toLowerCase().includes(searchQuery)
+        );
 
       // Rebuilding the list resets the scroll, which throws the reader back to
       // the top every time a sync commits. Only an explicit jump moves it.
       const keptScroll = listEl.scrollTop;
       listEl.textContent = '';
-      updateTotal();
+      updateHeader();
       let currentItemEl = null;
 
       if (items.length === 0) {
@@ -1568,65 +2000,11 @@
         return;
       }
 
-      for (const v of items) {
+      for (const { v, index } of items) {
         const isCurrent = v.vid === vid;
-        const a = document.createElement('a');
-        a.href = `https://www.youtube.com/watch?v=${encodeURIComponent(v.vid)}`;
-        a.setAttribute('style', isCurrent ? S.itemCurrent : S.item);
-        a.addEventListener('mouseover', () => { a.style.background = '#1e1e1e'; });
-        a.addEventListener('mouseout',  () => { a.style.background = isCurrent ? '#1e1e1e' : ''; });
-
-        const img = document.createElement('img');
-        img.src = `https://i.ytimg.com/vi/${encodeURIComponent(v.vid)}/default.jpg`;
-        img.setAttribute('style', S.thumb);
-        img.alt = '';
-        // A long list would otherwise fire one request per row on open.
-        img.loading = 'lazy';
-
-        const info = document.createElement('div');
-        info.setAttribute('style', S.info);
-
-        const titleEl = document.createElement('div');
-        titleEl.setAttribute('style', S.itemTitle);
-        titleEl.textContent = v.title;
-
-        const durEl = document.createElement('div');
-        durEl.setAttribute('style', v.duration == null ? S.durationUnknown : S.duration);
-        if (syncing.has(v.vid) || v.sync === 'pending') {
-          durEl.textContent = `${formatDuration(v.duration)} · sync`;
-        } else if (v.sync === 'failed') {
-          durEl.textContent = `${formatDuration(v.duration)} · échec`;
-        } else {
-          durEl.textContent = formatDuration(v.duration);
-        }
-
-        const delBtn = document.createElement('button');
-        delBtn.setAttribute('style', `all:unset; box-sizing:border-box; flex-shrink:0; padding:4px 7px;
-          border-radius:4px; color:#555; font-size:14px; cursor:pointer; line-height:1;`);
-        delBtn.textContent = '✕';
-        delBtn.title = 'Retirer de la liste';
-        delBtn.addEventListener('mouseover', () => { delBtn.style.color = '#f1f1f1'; delBtn.style.background = '#333'; });
-        delBtn.addEventListener('mouseout',  () => { delBtn.style.color = '#555';   delBtn.style.background = ''; });
-        delBtn.addEventListener('click', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          forgetVideo(v.vid);
-          renderList();
-        });
-
-        info.appendChild(titleEl);
-        if (v.channel) {
-          const channelEl = document.createElement('div');
-          channelEl.setAttribute('style', 'font-size:10px; color:#666; margin-top:1px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;');
-          channelEl.textContent = v.channel;
-          info.appendChild(channelEl);
-        }
-        info.appendChild(durEl);
-        a.appendChild(img);
-        a.appendChild(info);
-        a.appendChild(delBtn);
-        listEl.appendChild(a);
-        if (isCurrent) currentItemEl = a;
+        const row = renderItem(v, index, isCurrent, syncing);
+        listEl.appendChild(row);
+        if (isCurrent) currentItemEl = row;
       }
 
       if (scrollToCurrent && currentItemEl) {
@@ -1638,21 +2016,36 @@
       }
     }
 
-    btnDot.addEventListener('click', (e) => {
-      const vid = isVideoPage() ? currentVid() : null;
-      if (!isLeftOut(vid)) return;
-      e.stopPropagation();
-      restoreWatched(vid);
+    // On a watch page the button brings the panel into view, unfolded.
+    btn.addEventListener('click', () => {
+      if (currentMode === 'embedded') {
+        if (panelFolded) toggleFold();
+        panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      } else {
+        setOverlayOpen(!overlayOpen);
+      }
     });
 
-    btn.addEventListener('click', () => {
-      setPanelOpen(true);
-      renderList(true);
+    side.addEventListener('click', () => setOverlayOpen(true));
+
+    // Like YouTube's playlist panel, a click anywhere on the header but its
+    // buttons folds or unfolds it.
+    header.addEventListener('click', (e) => {
+      if (currentMode !== 'embedded' || e.target.closest('button, input, select, a')) return;
+      toggleFold();
     });
 
     closeBtn.addEventListener('click', () => {
-      setPanelOpen(false);
+      if (currentMode === 'embedded') toggleFold();
+      else setOverlayOpen(false);
     });
+
+    // Under the top bar, a click elsewhere closes it, as YouTube's menus do.
+    document.addEventListener('mousedown', (e) => {
+      if (currentMode !== 'dropdown' || !overlayOpen) return;
+      if (panel.contains(e.target) || btn.contains(e.target)) return;
+      setOverlayOpen(false);
+    }, true);
 
     btnSort.addEventListener('click', () => {
       order = order === 'asc' ? 'desc' : 'asc';
@@ -1762,28 +2155,24 @@
 
     GM_addValueChangeListener(AUTOPLAY_KEY, paintAutoplay);
 
-    // Escape key closes the panel.
+    // Escape closes the panel when it floats over the page; folded into the
+    // watch page it is part of it, and stays.
     // In fullscreen the browser exits fullscreen first — re-enter it so only the panel closes.
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && panelOpen) {
-        setPanelOpen(false);
-        if (document.fullscreenElement) {
-          document.addEventListener('fullscreenchange', function reenter() {
-            document.removeEventListener('fullscreenchange', reenter);
-            if (!document.fullscreenElement) {
-              document.querySelector('.ytp-fullscreen-button')?.click();
-            }
-          });
-        }
+      if (e.key !== 'Escape' || !overlayOpen) return;
+      const inFullscreen = !!document.fullscreenElement;
+      setOverlayOpen(false);
+      if (inFullscreen) {
+        document.addEventListener('fullscreenchange', function reenter() {
+          document.removeEventListener('fullscreenchange', reenter);
+          if (!document.fullscreenElement) {
+            document.querySelector('.ytp-fullscreen-button')?.click();
+          }
+        });
       }
     }, true);
 
-    renderListFn = renderList;
-
-    // Restore panel state from the previous navigation
-    panelOpen = GM_getValue(PANEL_KEY, false);
-    applyPanelVisibility();
-    renderList(true);
+    return { panel, btn, side, header, headTitle, headInfo, closeBtn, controls, content, dots, renderList };
   }
 
   // ---------------------------------------------------------------------------
@@ -1793,7 +2182,7 @@
     if (!remote) return;
     reassertOwnVideo();
     requestRender();
-    updateTotal();
+    updateHeader();
     updateDot();
   });
 
@@ -1891,7 +2280,7 @@
     forgetVideo(vid);
     updateDot();
     requestRender();
-    updateTotal();
+    updateHeader();
   }
 
   // The watched record expires, but the page that retired a video must not take
@@ -2134,17 +2523,11 @@
   // ---------------------------------------------------------------------------
   // Init + SPA navigation
   // ---------------------------------------------------------------------------
-  let uiBtn = null, uiPanel = null, renderListFn = null;
-
-  function attachUI() {
-    if (uiBtn && !document.body.contains(uiBtn)) document.body.appendChild(uiBtn);
-    if (uiPanel && !document.body.contains(uiPanel)) document.body.appendChild(uiPanel);
-    applyPanelVisibility();
-  }
-
-  buildUI();
-  uiBtn   = document.getElementById('yts-btn');
-  uiPanel = document.getElementById('yts-panel');
+  panelOpen = GM_getValue(PANEL_KEY, false);
+  ui = buildUI();
+  layout();
+  document.addEventListener('fullscreenchange', layout);
+  window.addEventListener('resize', () => { if (overlayOpen) layout(); });
 
   function onPage() {
     const vid = currentVid();
@@ -2156,7 +2539,7 @@
       // The previous page's ad may never be seen ending now that we left it.
       stopAdWait();
     }
-    attachUI();
+    layout();
     registerCurrentVideo();
     attachPlayerListeners();
     resumeSync();
@@ -2164,8 +2547,9 @@
     // Slight delay to let registerCurrentVideo save first
     setTimeout(() => {
       updateDot();
-      // Re-render and scroll to current video if panel is open
-      if (panelOpen) renderListFn && renderListFn(true);
+      updateHeader();
+      // Re-render and scroll to current video if the list is open
+      if (listOpen) ui.renderList(true);
     }, 500);
   }
 
@@ -2194,9 +2578,10 @@
     }
     checkPlaybackFinished();
     if (++ticks % HOUSEKEEPING_EVERY) return;
-    // The button stays on every YouTube page, so put it back whenever YouTube
-    // wipes the part of the DOM it lives in.
-    if (uiBtn && !document.body.contains(uiBtn)) attachUI();
+    // Put the panel and its buttons back whenever YouTube redraws or moves the
+    // part of the page they live in, and follow a playlist panel that shows up
+    // once the page data lands.
+    layout();
     attachPlayerListeners();
     // Not only on the change event: a background tab has its timers throttled
     // and can miss one, and with a dozen tabs opened at once the tab that was
