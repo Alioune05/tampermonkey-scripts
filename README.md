@@ -171,10 +171,12 @@ be added too.
 The picker reads WhatsApp's own IndexedDB (`model-storage`: its chats, group
 subjects and contact names), since the chat list only renders the rows on screen.
 It is opened read-only, never created when missing, and closed as soon as
-WhatsApp asks. A chat is saved with its WhatsApp id, and its name is read again
-from that id before every run, so a renamed group is still found. Should the
-database be unreadable, the picker falls back to the chats on screen and names
-alone. Rows are still found by name, as the page shows no id: a contact WhatsApp
+WhatsApp asks. A person's chat may be keyed by their phone number or by the newer
+private id (`@lid`), each with a contact record, so a name saved under one is
+shared with the other. A chat is saved with its WhatsApp id, and its name is read
+again from that id before every run, so a renamed group is still found. The chats
+on screen are always added to what the database gave, by name alone, and the
+picker shows how many came from each source. Rows are still found by name, as the page shows no id: a contact WhatsApp
 lists by phone number, not by a saved name, is not found. The header is
 recognized by its ⋮ and new-chat buttons; should WhatsApp change them, the icon
 falls back to the bottom-left corner instead of disappearing.

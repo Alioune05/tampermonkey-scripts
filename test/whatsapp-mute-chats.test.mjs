@@ -6,7 +6,8 @@ const FILE = 'whatsapp-mute-chats.user.js';
 
 const muter = load(FILE, [
   'normalizeName', 'chatEntries', 'sameChat', 'withChat', 'withoutChat', 'renamed', 'matchesQuery',
-  'DURATIONS', 'MUTE_LABEL', 'UNMUTE_LABEL', 'CONFIRM_LABEL', 'summary', 'idOf', 'chatDirectory',
+  'DURATIONS', 'MUTE_LABEL', 'UNMUTE_LABEL', 'CONFIRM_LABEL', 'summary', 'idOf', 'contactNames',
+  'chatDirectory', 'withVisible',
 ]);
 
 test('a chat name is compared without stray spaces or another accent composition', () => {
@@ -49,6 +50,23 @@ test('an id is read whether stored as a string or as user and server', () => {
   assert.equal(muter.idOf({ user: '336', server: 'c.us' }), '336@c.us');
   assert.equal(muter.idOf({ _serialized: '1@g.us' }), '1@g.us');
   assert.equal(muter.idOf(undefined), null);
+});
+
+test('a chat keyed by its private id takes the name saved under the phone number', () => {
+  const names = muter.contactNames([
+    { id: '99@lid', phoneNumber: '336@c.us', pushname: 'Mimi' },
+    { id: '336@c.us', name: 'Emma Martin' },
+    { id: '88@lid', pushname: 'Alpha' },
+  ]);
+  assert.equal(names.get('99@lid'), 'Emma Martin');
+  assert.equal(names.get('336@c.us'), 'Emma Martin');
+  assert.equal(names.get('88@lid'), 'Alpha');
+});
+
+test('the chats on screen fill in what the database missed, without duplicates', () => {
+  const stored = [{ id: '1@g.us', name: 'Équipe' }];
+  const visible = [{ id: null, name: 'Équipe' }, { id: null, name: 'Alpha Durand' }];
+  assert.deepEqual(muter.withVisible(stored, visible), [stored[0], visible[1]]);
 });
 
 test('the directory names groups by subject and people by contact name, most recent first', () => {

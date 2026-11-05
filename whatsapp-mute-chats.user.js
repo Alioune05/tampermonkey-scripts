@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Mute Chats
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.4.0
+// @version      1.4.1
 // @description  Mutes, or unmutes, a chosen set of WhatsApp Web chats in one click
 // @match        https://web.whatsapp.com/*
 // @grant        GM_getValue
@@ -239,12 +239,28 @@
   // ---------------------------------------------------------------------------
   // Going through the chat list
   // ---------------------------------------------------------------------------
-  // The first titled span of a row is its name, the next one the last message.
+  // Emoji are drawn as <img>, whose alt holds the character a title would.
+  function textOf(el) {
+    let text = '';
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    for (let node; (node = walker.nextNode());) {
+      if (node.nodeType === Node.TEXT_NODE) text += node.nodeValue;
+      else if (node.tagName === 'IMG') text += node.alt || '';
+    }
+    return text;
+  }
+
+  const ROW = '[role="listitem"], [role="row"]';
+
+  // A row's first line is its name, the next one its last message, and not
+  // every version puts the name in a title attribute.
   function chatRows() {
     const rows = [];
-    for (const title of document.querySelectorAll('#pane-side span[title]')) {
-      const row = title.closest('[role="listitem"], [role="row"]');
-      if (row && !rows.some(r => r.row === row)) rows.push({ row, title, name: normalizeName(title.getAttribute('title')) });
+    for (const row of document.querySelectorAll('#pane-side [role="listitem"], #pane-side [role="row"]')) {
+      if (row.parentElement?.closest(ROW)) continue;
+      const title = row.querySelector('span[title]') || row.querySelector('span[dir="auto"]');
+      const name = normalizeName(title?.getAttribute('title') || (title ? textOf(title) : ''));
+      if (name) rows.push({ row, title, name });
     }
     return rows;
   }
@@ -263,11 +279,38 @@
     return value?.user && value?.server ? `${value.user}@${value.server}` : null;
   }
 
+  // A person's chat may be keyed by their phone number (@c.us) or by the newer
+  // private id (@lid), each with a contact record of its own, and only one of
+  // them may hold the name saved in the address book. Records name the other id
+  // in `lid` or `phoneNumber`, so a name is shared across both, the saved one
+  // winning over the name the person picked for themselves.
+  function contactNames(contacts) {
+    const best = new Map();
+    const offer = (id, name, rank) => {
+      const current = best.get(id);
+      if (name && (!current || rank < current.rank)) best.set(id, { name, rank });
+    };
+    const records = contacts.map(c => ({
+      ids: [c.id, c.lid, c.phoneNumber].map(idOf).filter(Boolean),
+      names: [c.name, c.shortName, c.verifiedName, c.pushname],
+    }));
+    for (const { ids, names } of records) {
+      for (const id of ids) names.forEach((name, rank) => offer(id, name, rank));
+    }
+    for (const { ids } of records) {
+      for (const from of ids) {
+        const found = best.get(from);
+        if (found) for (const to of ids) offer(to, found.name, found.rank);
+      }
+    }
+    return new Map([...best].map(([id, { name }]) => [id, name]));
+  }
+
   // Channels and status updates live outside the chat list, so they can't be
   // found there to be muted.
   function chatDirectory(chats, groups, contacts) {
     const subjects = new Map(groups.map(g => [idOf(g.id), g.subject]));
-    const people = new Map(contacts.map(c => [idOf(c.id), c.name || c.verifiedName || c.pushname]));
+    const people = contactNames(contacts);
     const seen = new Set();
     return chats
       .map(chat => ({ id: idOf(chat.id), chat }))
@@ -333,6 +376,12 @@
     return chatRows()
       .filter(({ name }) => name && !seen.has(name) && seen.add(name))
       .map(({ name }) => ({ id: null, name, group: false, archived: false }));
+  }
+
+  // The screen covers whatever the database missed, under the name it shows.
+  function withVisible(directory, visible) {
+    const known = new Set(directory.map(chat => chat.name));
+    return [...directory, ...visible.filter(chat => !known.has(chat.name))];
   }
 
   const SCROLL_MS = 300;
@@ -558,17 +607,25 @@
   async function openPicker() {
     view = 'picker';
     search.value = '';
+    sources.textContent = '';
     loading = true;
     render();
     search.focus();
-    directory = await allChats() || visibleChats();
+    const stored = await allChats() || [];
+    const visible = visibleChats();
+    directory = withVisible(stored, visible);
+    // Tells which of the two sources came up empty when a chat is missing.
+    sources.textContent = `${stored.length} lue${stored.length > 1 ? 's' : ''} dans WhatsApp · `
+      + `${visible.length} à l'écran`;
     loading = false;
     if (view === 'picker') renderResults();
   }
 
+  const sources = heading('');
+
   function render() {
     if (view === 'picker') {
-      menu.replaceChildren(menuItem('← Retour', () => { view = 'main'; render(); }), search, results, status);
+      menu.replaceChildren(menuItem('← Retour', () => { view = 'main'; render(); }), search, results, sources, status);
       renderResults();
       return;
     }
