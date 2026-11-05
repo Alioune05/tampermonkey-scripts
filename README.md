@@ -176,7 +176,13 @@ private id (`@lid`), each with a contact record, so a name saved under one is
 shared with the other. A chat is saved with its WhatsApp id, and its name is read
 again from that id before every run, so a renamed group is still found. The chats
 on screen are always added to what the database gave, by name alone, and the
-picker shows how many came from each source. Rows are still found by name, as the page shows no id: a contact WhatsApp
+picker shows how many came from each source.
+
+Two chats may share a name, and a row shows nothing else. The database is sorted
+the way the list is (pinned chats first, then the latest activity), so the n-th
+row of a name from the top is the n-th chat of that name there, and only the rows
+of the listed ids are muted. A chat listed without an id stands for every row of
+its name. Rows are still found by name, as the page shows no id: a contact WhatsApp
 lists by phone number, not by a saved name, is not found. The header is
 recognized by its ⋮ and new-chat buttons; should WhatsApp change them, the icon
 falls back to the bottom-left corner instead of disappearing.

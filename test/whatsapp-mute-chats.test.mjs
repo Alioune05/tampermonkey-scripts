@@ -7,7 +7,7 @@ const FILE = 'whatsapp-mute-chats.user.js';
 const muter = load(FILE, [
   'normalizeName', 'chatEntries', 'sameChat', 'withChat', 'withoutChat', 'renamed', 'matchesQuery',
   'DURATIONS', 'MUTE_LABEL', 'UNMUTE_LABEL', 'CONFIRM_LABEL', 'summary', 'idOf', 'contactNames',
-  'chatDirectory', 'withVisible',
+  'chatDirectory', 'withVisible', 'rowPlan',
 ]);
 
 test('a chat name is compared without stray spaces or another accent composition', () => {
@@ -77,9 +77,31 @@ test('the directory names groups by subject and people by contact name, most rec
   const groups = [{ id: '1@g.us', subject: 'Équipe  Rando' }];
   const contacts = [{ id: { user: '336', server: 'c.us' }, name: 'Agathe', pushname: 'Aga' }, { id: '7@c.us' }];
   assert.deepEqual(muter.chatDirectory(chats, groups, contacts), [
-    { id: '336@c.us', name: 'Agathe', group: false, archived: true, t: 30 },
-    { id: '1@g.us', name: 'Équipe Rando', group: true, archived: false, t: 10 },
+    { id: '336@c.us', name: 'Agathe', group: false, archived: true, pinned: 0, t: 30 },
+    { id: '1@g.us', name: 'Équipe Rando', group: true, archived: false, pinned: 0, t: 10 },
   ]);
+});
+
+test('pinned chats come first, as in the list', () => {
+  const chats = [{ id: '1@g.us', t: 30 }, { id: '2@g.us', t: 10, pin: 5 }];
+  const groups = [{ id: '1@g.us', subject: 'Récent' }, { id: '2@g.us', subject: 'Épinglé' }];
+  assert.deepEqual(muter.chatDirectory(chats, groups, []).map(c => c.name), ['Épinglé', 'Récent']);
+});
+
+test('two chats sharing a name are told apart by their rank in the list', () => {
+  const directory = [
+    { id: 'a@c.us', name: 'Emma', archived: false },
+    { id: 'x@g.us', name: 'Autre', archived: false },
+    { id: 'b@c.us', name: 'Emma', archived: false },
+    { id: 'c@c.us', name: 'Emma', archived: true },
+  ];
+  const plan = (chats) => Object.fromEntries([...muter.rowPlan(chats, directory)].map(([n, s]) => [n, [...s].sort()]));
+  assert.deepEqual(plan([{ id: 'b@c.us', name: 'Emma' }]), { Emma: [1] });
+  assert.deepEqual(plan([{ id: 'a@c.us', name: 'Emma' }, { id: 'b@c.us', name: 'Emma' }]), { Emma: [0, 1] });
+  // Without an id, or once the id is gone, every row of that name.
+  assert.deepEqual(plan([{ id: null, name: 'Emma' }]), { Emma: [0, 1] });
+  assert.deepEqual(plan([{ id: 'gone@c.us', name: 'Autre' }]), { Autre: [0] });
+  assert.deepEqual(muter.rowPlan([{ id: null, name: 'Seul' }], []).get('Seul').size, 1);
 });
 
 test('the menu tells a muted chat from an unmuted one', () => {

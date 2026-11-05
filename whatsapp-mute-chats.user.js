@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Mute Chats
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.4.1
+// @version      1.5.0
 // @description  Mutes, or unmutes, a chosen set of WhatsApp Web chats in one click
 // @match        https://web.whatsapp.com/*
 // @grant        GM_getValue
@@ -99,7 +99,7 @@
     for (const end = Date.now() + timeout; ;) {
       const found = find();
       if (found || Date.now() >= end) return found || null;
-      await sleep(100);
+      await sleep(50);
     }
   }
 
@@ -166,7 +166,9 @@
   const MENU_TIMEOUT = 2000;
   const SUBMENU_TIMEOUT = 800;
   const CONFIRM_TIMEOUT = 1000;
-  const STEP_MS = 400;
+  const SETTLE_TIMEOUT = 1000;
+  // A menu reopened in the middle of the previous one's closing is ignored.
+  const SETTLE_MS = 100;
 
   // Dispatched on the name, the deepest element of the row, so it bubbles
   // through whichever ancestor holds the handler.
@@ -183,21 +185,36 @@
   }
 
   // The duration is a submenu opened by hovering "Mute notifications", or a
-  // dialog in older versions, opened by clicking it.
-  async function openDurations(item, duration) {
-    const find = () => findByText(DURATIONS[duration].pattern);
-    hover(item);
-    let choice = await waitFor(find, SUBMENU_TIMEOUT);
-    if (!choice) {
-      press(item);
-      choice = await waitFor(find, MENU_TIMEOUT);
-    }
-    if (!choice) {
+  // dialog in older versions, opened by clicking it. The way that worked is
+  // tried first for the next chat, so a failed try is only waited out once.
+  const SUBMENU_WAYS = {
+    hover: (item) => hover(item),
+    press: (item) => press(item),
+    key: (item) => {
       item.focus?.();
       pressKey(item, 'ArrowRight', 39);
-      choice = await waitFor(find, SUBMENU_TIMEOUT);
+    },
+  };
+  let submenuWay = 'hover';
+
+  async function openDurations(item, duration) {
+    const find = () => findByText(DURATIONS[duration].pattern);
+    for (const way of [submenuWay, ...Object.keys(SUBMENU_WAYS).filter(w => w !== submenuWay)]) {
+      SUBMENU_WAYS[way](item);
+      const choice = await waitFor(find, way === 'press' ? MENU_TIMEOUT : SUBMENU_TIMEOUT);
+      if (choice) {
+        submenuWay = way;
+        return choice;
+      }
     }
-    return choice;
+    return null;
+  }
+
+  const menusClosed = () => !menuOption() && !findByText(CONFIRM_LABEL);
+
+  async function settle() {
+    await waitFor(menusClosed, SETTLE_TIMEOUT);
+    await sleep(SETTLE_MS);
   }
 
   // An option still on screen after the press ignored it, and the keyboard,
@@ -216,7 +233,7 @@
     if (!option) throw new Error('menu introuvable');
     if (UNMUTE_LABEL.test(option.textContent.trim()) === mute) {
       closeMenu();
-      await sleep(STEP_MS);
+      await settle();
       return 'already';
     }
     if (mute) {
@@ -226,13 +243,14 @@
         throw new Error('durée introuvable');
       }
       await choose(choice);
-      // Only the dialog version asks for a confirmation, the submenu does not.
-      const confirm = await waitFor(() => findByText(CONFIRM_LABEL), CONFIRM_TIMEOUT);
-      if (confirm) await choose(confirm);
+      // Only the dialog version asks for a confirmation; the submenu closes
+      // the whole menu instead, which is no reason to wait for one.
+      const confirm = await waitFor(() => findByText(CONFIRM_LABEL) || (menusClosed() && 'closed'), CONFIRM_TIMEOUT);
+      if (confirm && confirm !== 'closed') await choose(confirm);
     } else {
       await choose(option);
     }
-    await sleep(STEP_MS);
+    await settle();
     return 'done';
   }
 
@@ -307,7 +325,8 @@
   }
 
   // Channels and status updates live outside the chat list, so they can't be
-  // found there to be muted.
+  // found there to be muted. Sorted the way the list is, pinned chats first,
+  // since that order is what tells apart two chats sharing a name.
   function chatDirectory(chats, groups, contacts) {
     const subjects = new Map(groups.map(g => [idOf(g.id), g.subject]));
     const people = contactNames(contacts);
@@ -320,10 +339,29 @@
         name: normalizeName(subjects.get(id) || people.get(id) || chat.name || chat.formattedTitle),
         group: id.endsWith('@g.us'),
         archived: !!chat.archive,
+        pinned: Number(chat.pin) || 0,
         t: Number(chat.t) || 0,
       }))
       .filter(entry => entry.name)
-      .sort((a, b) => b.t - a.t);
+      .sort((a, b) => b.pinned - a.pinned || b.t - a.t);
+  }
+
+  // A row shows nothing but its name, so among the rows sharing one, the n-th
+  // from the top is the n-th chat of that name in the list's order. A chat
+  // saved without an id, or whose id is gone, stands for every row of its name.
+  // Returns, per name, the positions to act on.
+  function rowPlan(chats, directory) {
+    const plan = new Map();
+    for (const chat of chats) {
+      const same = directory.filter(c => c.name === chat.name && !c.archived);
+      const wanted = plan.get(chat.name) || new Set();
+      const index = chat.id ? same.findIndex(c => c.id === chat.id) : -1;
+      const listed = chats.filter(c => c.name === chat.name).length;
+      if (index >= 0) wanted.add(index);
+      else for (let i = 0; i < Math.max(listed, same.length); i++) wanted.add(i);
+      plan.set(chat.name, wanted);
+    }
+    return plan;
   }
 
   function readStore(db, name) {
@@ -384,22 +422,38 @@
     return [...directory, ...visible.filter(chat => !known.has(chat.name))];
   }
 
-  const SCROLL_MS = 300;
+  // Long enough for the virtual list to render the rows scrolled in, and the
+  // steps overlap so a row half drawn at the edge is seen whole on the next.
+  const SCROLL_MS = 200;
+  const SCROLL_STEP = 0.8;
 
   // The list only renders the rows on screen, so it is scrolled from the top
-  // and each named chat is handled as it shows up, then put back where it was.
-  async function sweep(names, mute, duration) {
+  // and each planned row is handled as it shows up, then put back where it was.
+  // Steps overlap and a virtual list keeps its rows in any DOM order, so a row
+  // is known, and ranked, by its offset from the top of the whole list.
+  async function sweep(plan, mute, duration) {
     const pane = document.querySelector('#pane-side');
     if (!pane) throw new Error('liste des discussions introuvable');
-    const left = new Set(names);
     const result = { done: 0, already: 0, failed: [] };
+    const passed = new Map();
+    const slots = new Set();
+    const pending = () => [...plan].some(([name, wanted]) => (passed.get(name) || 0) <= Math.max(...wanted));
     const start = pane.scrollTop;
     pane.scrollTop = 0;
     await sleep(SCROLL_MS);
     try {
       for (;;) {
-        for (const { row, title, name } of chatRows()) {
-          if (!left.delete(name)) continue;
+        const top = pane.getBoundingClientRect().top - pane.scrollTop;
+        const rows = chatRows()
+          .filter(({ name }) => plan.has(name))
+          .map(row => ({ ...row, offset: Math.round(row.row.getBoundingClientRect().top - top) }))
+          .sort((a, b) => a.offset - b.offset);
+        for (const { row, title, name, offset } of rows) {
+          if (slots.has(offset)) continue;
+          slots.add(offset);
+          const position = passed.get(name) || 0;
+          passed.set(name, position + 1);
+          if (!plan.get(name).has(position)) continue;
           try {
             result[await setMuted(title, row, mute, duration)]++;
           } catch (err) {
@@ -407,15 +461,17 @@
           }
         }
         const before = pane.scrollTop;
-        if (!left.size || before + pane.clientHeight >= pane.scrollHeight - 2) break;
-        pane.scrollTop = before + Math.round(pane.clientHeight * 0.7);
+        if (!pending() || before + pane.clientHeight >= pane.scrollHeight - 2) break;
+        pane.scrollTop = before + Math.round(pane.clientHeight * SCROLL_STEP);
         await sleep(SCROLL_MS);
         if (pane.scrollTop === before) break;
       }
     } finally {
       pane.scrollTop = start;
     }
-    return { ...result, missing: [...left] };
+    const missing = [...plan].filter(([name, wanted]) => [...wanted].some(p => p >= (passed.get(name) || 0)))
+      .map(([name]) => name);
+    return { ...result, missing };
   }
 
   // Menus and dialogs are mounted when they open, so whatever WhatsApp adds
@@ -675,7 +731,7 @@
         chats = renamed(chats, fresh);
         GM_setValue(CHATS_KEY, chats);
       }
-      const result = await invisibly(() => sweep(chats.map(chat => chat.name), mute, savedDuration()));
+      const result = await invisibly(() => sweep(rowPlan(chats, fresh || []), mute, savedDuration()));
       report(summary(result, mute), result.failed.length > 0 || result.missing.length > 0);
     } catch (err) {
       report(err.message, true);
