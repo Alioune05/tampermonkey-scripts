@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Mute Chats
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.2.0
+// @version      1.3.0
 // @description  Mutes, or unmutes, a chosen set of WhatsApp Web chats in one click
 // @match        https://web.whatsapp.com/*
 // @grant        GM_getValue
@@ -18,7 +18,7 @@
 (function () {
   'use strict';
 
-  if (document.getElementById('wamute-bar')) return;
+  if (document.getElementById('wamute-button')) return;
 
   // ---------------------------------------------------------------------------
   // Settings
@@ -77,13 +77,16 @@
   const isShown = (el) => !!el && el.getClientRects().length > 0;
 
   // Menus and dialogs are drawn outside the chat list and the open chat, so a
-  // group called "Toujours" or a message saying "Mute" is never clicked.
+  // group called "Toujours" or a message saying "Mute" is never clicked, nor
+  // an entry of this script's own menu.
+  const NOT_MENUS = '#pane-side, #main, #wamute-button, #wamute-menu';
+
   function findByText(pattern) {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let node; (node = walker.nextNode());) {
       const el = node.parentElement;
       if (!pattern.test(node.nodeValue.trim()) || !isShown(el)) continue;
-      if (el.closest('#pane-side, #main, #wamute-bar')) continue;
+      if (el.closest(NOT_MENUS)) continue;
       return el;
     }
     return null;
@@ -270,7 +273,7 @@
       for (const record of records) {
         for (const node of record.addedNodes) {
           if (node.nodeType !== Node.ELEMENT_NODE || hidden.has(node)) continue;
-          if (node.closest('#pane-side, #main, #wamute-bar') || node.querySelector('#pane-side, #main, #wamute-bar')) continue;
+          if (node.closest(NOT_MENUS) || node.querySelector(NOT_MENUS)) continue;
           hidden.set(node, node.style.opacity);
           node.style.opacity = '0';
         }
@@ -295,104 +298,155 @@
   }
 
   // ---------------------------------------------------------------------------
-  // UI
+  // UI: a mute icon next to the header's ⋮, opening a menu of its own
   // ---------------------------------------------------------------------------
   const Z = '2147483647';
-  const FONT = 'font:600 12px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;';
-  const BUTTON = `all:unset; box-sizing:border-box; padding:6px 10px; border-radius:6px; cursor:pointer;
-    white-space:nowrap; ${FONT}`;
+  const FONT = 'font:400 14.5px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;';
+  const HOVER = 'rgba(255,255,255,0.08)';
 
-  const bar = document.createElement('div');
-  bar.id = 'wamute-bar';
-  bar.setAttribute('style', `all:unset; box-sizing:border-box; position:fixed; bottom:16px; left:76px; z-index:${Z};
-    display:flex; flex-direction:column; gap:8px; padding:8px; border-radius:10px; background:#111b21;
-    border:1px solid #2a3942; box-shadow:0 4px 16px rgba(0,0,0,0.6); color:#e9edef; max-width:420px; ${FONT}`);
+  // Material's notifications_off.
+  const BELL_OFF = 'M20 18.69L7.84 6.14 5.27 3.49 4 4.76l2.8 2.8v.01c-.52.99-.8 2.16-.8 3.42v5l-2 2v1h13.73l2 2'
+    + 'L21 19.72l-1-1.03zM12 22c1.11 0 2-.89 2-2h-4c0 1.11.89 2 2 2zm6-7.32V11c0-3.08-1.64-5.64-4.5-6.32V4'
+    + 'c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68c-.15.03-.29.08-.42.12-.1.03-.2.07-.3.11h-.01c-.01 0-.01 0-.02.01'
+    + '-.23.09-.46.2-.68.31 0 0-.01 0-.01.01L18 14.68z';
 
-  const list = document.createElement('div');
-  list.setAttribute('style', 'all:unset; display:none; flex-direction:column; gap:4px; max-height:240px; overflow-y:auto;');
+  const BUTTON_STYLE = `all:unset; box-sizing:border-box; display:flex; align-items:center; justify-content:center;
+    flex:none; width:40px; height:40px; border-radius:50%; cursor:pointer; color:inherit;`;
+  // Only while the header can't be found, so the icon is never out of reach.
+  const FLOATING_STYLE = `position:fixed; bottom:16px; left:76px; z-index:${Z}; background:#1d1f1f;
+    color:#e9edef; box-shadow:0 4px 16px rgba(0,0,0,0.6);`;
 
-  const addButton = document.createElement('button');
-  addButton.textContent = '+ Ajouter la discussion ouverte';
-  addButton.setAttribute('style', `${BUTTON} background:#202c33; color:#e9edef;`);
+  const button = document.createElement('div');
+  button.id = 'wamute-button';
+  button.setAttribute('role', 'button');
+  button.title = 'Sourdine des discussions de travail';
+  button.setAttribute('style', BUTTON_STYLE);
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const icon = document.createElementNS(svgNS, 'svg');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('width', '24');
+  icon.setAttribute('height', '24');
+  icon.setAttribute('fill', 'currentColor');
+  const path = document.createElementNS(svgNS, 'path');
+  path.setAttribute('d', BELL_OFF);
+  icon.append(path);
+  button.append(icon);
 
-  const controls = document.createElement('div');
-  controls.setAttribute('style', 'all:unset; display:flex; align-items:center; gap:6px;');
-
-  const muteButton = document.createElement('button');
-  muteButton.setAttribute('style', `${BUTTON} background:#00a884; color:#111b21;`);
-
-  const unmuteButton = document.createElement('button');
-  unmuteButton.textContent = 'Réactiver';
-  unmuteButton.setAttribute('style', `${BUTTON} background:#202c33; color:#e9edef;`);
-
-  const durationSelect = document.createElement('select');
-  durationSelect.title = 'Durée de la sourdine';
-  durationSelect.setAttribute('style', `all:unset; padding:6px; border-radius:6px; background:#202c33; color:#e9edef;
-    cursor:pointer; ${FONT}`);
-  for (const [value, { label }] of Object.entries(DURATIONS)) durationSelect.add(new Option(label, value));
-
-  const listToggle = document.createElement('button');
-  listToggle.textContent = 'Liste';
-  listToggle.setAttribute('style', `${BUTTON} background:#202c33; color:#e9edef;`);
+  const menu = document.createElement('div');
+  menu.id = 'wamute-menu';
+  menu.setAttribute('style', `all:unset; box-sizing:border-box; position:fixed; z-index:${Z}; display:none;
+    flex-direction:column; min-width:280px; max-width:360px; max-height:70vh; overflow-y:auto; padding:8px 0;
+    border-radius:16px; background:#1d1f1f; border:1px solid rgba(255,255,255,0.1);
+    box-shadow:0 8px 24px rgba(0,0,0,0.6); color:#e9edef; ${FONT}`);
 
   const status = document.createElement('div');
-  status.setAttribute('style', 'all:unset; display:none; font-weight:400; white-space:normal;');
+  status.setAttribute('style', 'all:unset; display:none; padding:8px 20px; font-size:13px; white-space:normal;');
 
-  controls.append(muteButton, unmuteButton, durationSelect, listToggle);
-  bar.append(list, status, controls);
+  const ITEM_STYLE = `all:unset; box-sizing:border-box; display:flex; align-items:center; justify-content:space-between;
+    gap:12px; padding:10px 20px; cursor:pointer; white-space:nowrap;`;
+
+  function hoverable(el) {
+    el.addEventListener('mouseenter', () => { el.style.background = HOVER; });
+    el.addEventListener('mouseleave', () => { el.style.background = ''; });
+    return el;
+  }
+
+  function menuItem(text, onClick, { checked = false, dimmed = false } = {}) {
+    const item = hoverable(document.createElement('div'));
+    item.setAttribute('role', 'button');
+    item.setAttribute('style', ITEM_STYLE + (dimmed ? ' opacity:0.5;' : ''));
+    const label = document.createElement('span');
+    label.textContent = text;
+    label.setAttribute('style', 'all:unset; overflow:hidden; text-overflow:ellipsis;');
+    item.append(label);
+    if (checked) {
+      const mark = document.createElement('span');
+      mark.textContent = '✓';
+      mark.setAttribute('style', 'all:unset; color:#21c063;');
+      item.append(mark);
+    }
+    item.addEventListener('click', onClick);
+    return item;
+  }
+
+  function heading(text) {
+    const el = document.createElement('div');
+    el.textContent = text;
+    el.setAttribute('style', 'all:unset; padding:8px 20px 4px; font-size:13px; color:#8696a0;');
+    return el;
+  }
+
+  function separator() {
+    const el = document.createElement('div');
+    el.setAttribute('style', 'all:unset; display:block; height:1px; margin:6px 16px; background:rgba(255,255,255,0.1);');
+    return el;
+  }
+
+  function chatEntry(name) {
+    const entry = menuItem(name, () => {});
+    entry.style.cursor = 'default';
+    const remove = hoverable(document.createElement('span'));
+    remove.textContent = '×';
+    remove.title = 'Retirer de la liste';
+    remove.setAttribute('style', 'all:unset; padding:0 6px; border-radius:50%; font-size:18px; color:#8696a0; cursor:pointer;');
+    remove.addEventListener('click', () => {
+      GM_setValue(CHATS_KEY, withoutChat(GM_getValue(CHATS_KEY, []), name));
+      render();
+    });
+    entry.append(remove);
+    return entry;
+  }
+
+  let running = false;
+
+  function render() {
+    const chats = GM_getValue(CHATS_KEY, []);
+    const duration = savedDuration();
+    const count = `${chats.length} discussion${chats.length > 1 ? 's' : ''}`;
+    menu.replaceChildren(
+      menuItem(`Couper ${count}`, () => run(true), { dimmed: running }),
+      menuItem(`Réactiver ${count}`, () => run(false), { dimmed: running }),
+      separator(),
+      heading('Durée de la sourdine'),
+      ...Object.entries(DURATIONS).map(([value, { label }]) => menuItem(label, () => {
+        GM_setValue(DURATION_KEY, value);
+        render();
+      }, { checked: value === duration })),
+      separator(),
+      heading('Discussions'),
+      ...chats.map(chatEntry),
+      menuItem('+ Ajouter la discussion ouverte', addOpenChat),
+      status,
+    );
+  }
 
   let statusTimer = null;
   function report(text, isError) {
     status.textContent = text;
     status.style.color = isError ? '#ff6b6b' : '#8696a0';
     status.style.display = 'block';
+    button.title = text;
     clearTimeout(statusTimer);
-    statusTimer = setTimeout(() => { status.style.display = 'none'; }, isError ? 15000 : 5000);
+    statusTimer = setTimeout(() => {
+      status.style.display = 'none';
+      button.title = 'Sourdine des discussions de travail';
+    }, isError ? 15000 : 5000);
   }
 
-  function renderList() {
-    const chats = GM_getValue(CHATS_KEY, []);
-    muteButton.textContent = `Couper (${chats.length})`;
-    list.replaceChildren(...chats.map(name => {
-      const entry = document.createElement('div');
-      entry.setAttribute('style', 'all:unset; display:flex; align-items:center; justify-content:space-between; gap:8px;');
-      const text = document.createElement('span');
-      text.textContent = name;
-      text.setAttribute('style', 'all:unset; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;');
-      const remove = document.createElement('button');
-      remove.textContent = '×';
-      remove.title = 'Retirer de la liste';
-      remove.setAttribute('style', `${BUTTON} padding:0 6px; color:#8696a0;`);
-      remove.addEventListener('click', () => {
-        GM_setValue(CHATS_KEY, withoutChat(GM_getValue(CHATS_KEY, []), name));
-        renderList();
-      });
-      entry.append(text, remove);
-      return entry;
-    }), addButton);
-  }
-
-  addButton.addEventListener('click', () => {
+  function addOpenChat() {
     const name = openChatName();
     if (!name) return report('Ouvre d\'abord une discussion.', true);
     GM_setValue(CHATS_KEY, withChat(GM_getValue(CHATS_KEY, []), name));
-    renderList();
+    render();
     report(`« ${name} » ajoutée.`, false);
-  });
+  }
 
-  listToggle.addEventListener('click', () => {
-    list.style.display = list.style.display === 'none' ? 'flex' : 'none';
-  });
-
-  durationSelect.addEventListener('change', () => GM_setValue(DURATION_KEY, durationSelect.value));
-
-  let running = false;
   async function run(mute) {
     if (running) return;
     const chats = GM_getValue(CHATS_KEY, []);
     if (!chats.length) return report('Aucune discussion dans la liste.', true);
     running = true;
-    for (const button of [muteButton, unmuteButton]) button.style.opacity = '0.5';
+    render();
     report(mute ? 'Mise en sourdine…' : 'Réactivation…', false);
     try {
       const result = await invisibly(() => sweep(chats, mute, savedDuration()));
@@ -401,20 +455,94 @@
       report(err.message, true);
     } finally {
       running = false;
-      for (const button of [muteButton, unmuteButton]) button.style.opacity = '';
+      if (menu.style.display !== 'none') render();
     }
   }
 
-  muteButton.addEventListener('click', () => run(true));
-  unmuteButton.addEventListener('click', () => run(false));
-
-  // WhatsApp redraws its whole app on login and on reconnection.
-  function paint() {
-    if (!document.body.contains(bar)) document.body.appendChild(bar);
+  function showMenu() {
+    render();
+    menu.style.display = 'flex';
+    const rect = button.getBoundingClientRect();
+    const below = rect.bottom + 6 + menu.offsetHeight <= innerHeight;
+    menu.style.top = `${below ? rect.bottom + 6 : Math.max(8, rect.top - 6 - menu.offsetHeight)}px`;
+    menu.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - menu.offsetWidth - 8))}px`;
   }
 
-  durationSelect.value = savedDuration();
-  renderList();
-  paint();
-  setInterval(paint, 1000);
+  function hideMenu() {
+    menu.style.display = 'none';
+  }
+
+  hoverable(button);
+  button.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (menu.style.display === 'none') showMenu();
+    else hideMenu();
+  });
+
+  // The sweep dispatches its own clicks and Escapes, which bubble up to the
+  // document: only the user's own ones close the menu.
+  document.addEventListener('mousedown', (event) => {
+    if (event.isTrusted && !menu.contains(event.target) && !button.contains(event.target)) hideMenu();
+  }, true);
+  document.addEventListener('keydown', (event) => {
+    if (event.isTrusted && event.key === 'Escape') hideMenu();
+  }, true);
+
+  // ---------------------------------------------------------------------------
+  // Finding the header
+  // ---------------------------------------------------------------------------
+  // The chat header has a ⋮ of its own, hence the new-chat button to tell the
+  // list's header apart, and the labels in both languages WhatsApp may use.
+  const MENU_ICON = '[data-icon="menu"], [data-icon*="more"], [aria-label="Menu"]';
+  const NEW_CHAT_ICON = '[data-icon*="new-chat"], [aria-label="New chat"], [aria-label="Nouvelle discussion"]';
+
+  const inHeader = (el) => isShown(el) && !el.closest(NOT_MENUS);
+
+  function commonAncestor(a, b) {
+    for (let el = a.parentElement; el; el = el.parentElement) if (el.contains(b)) return el;
+    return null;
+  }
+
+  // Where the icon goes: right before the ⋮, among the header's buttons.
+  function headerSlot() {
+    const newChat = [...document.querySelectorAll(NEW_CHAT_ICON)].find(inHeader);
+    const best = [...document.querySelectorAll(MENU_ICON)].filter(inHeader)
+      .map(anchor => ({
+        anchor,
+        parent: newChat ? commonAncestor(anchor, newChat) : (anchor.closest('button, [role="button"]') || anchor).parentElement,
+      }))
+      .filter(slot => slot.parent)
+      .reduce((found, slot) => (!found || found.parent.contains(slot.parent) ? slot : found), null);
+    const slot = best || (newChat && { anchor: newChat, parent: (newChat.closest('button, [role="button"]') || newChat).parentElement });
+    if (!slot?.parent) return null;
+    let before = slot.anchor;
+    while (before.parentElement !== slot.parent) before = before.parentElement;
+    return { parent: slot.parent, before };
+  }
+
+  let floating = null;
+  function setFloating(on) {
+    if (floating === on) return;
+    floating = on;
+    button.setAttribute('style', BUTTON_STYLE + (on ? FLOATING_STYLE : ''));
+  }
+
+  // WhatsApp redraws its header on login, on reconnection and when a side
+  // panel closes, so the icon is put back wherever it went missing.
+  function mount() {
+    const slot = headerSlot();
+    if (slot) {
+      if (button.parentElement !== slot.parent || button.nextElementSibling !== slot.before) {
+        slot.parent.insertBefore(button, slot.before);
+      }
+      setFloating(false);
+    } else if (!button.isConnected) {
+      document.body.appendChild(button);
+      setFloating(true);
+    }
+    if (!menu.isConnected) document.body.appendChild(menu);
+  }
+
+  mount();
+  setInterval(mount, 1000);
 })();

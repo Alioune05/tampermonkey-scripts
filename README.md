@@ -160,11 +160,14 @@ moment it opens.
 
 ### whatsapp-mute-chats
 
-On WhatsApp Web, a bar in the bottom-left corner mutes a chosen set of chats in
-one click ("Couper"), for 8 hours, a week or always, and "Réactiver" unmutes
-them. "Liste" shows the set: "+ Ajouter la discussion ouverte" adds the chat
-currently open, and × takes one out. Chats are known by their name, so renaming
-a group means adding it again.
+On WhatsApp Web, a mute icon sits in the chat list's header, left of its ⋮
+button, and opens a menu that mutes a chosen set of chats in one click
+("Couper"), for the duration ticked below it (8 hours, a week or always), or
+unmutes them ("Réactiver"). The same menu lists the set: "+ Ajouter la
+discussion ouverte" adds the chat currently open, and × takes one out. Chats are
+known by their name, so renaming a group means adding it again. The header is
+recognized by its ⋮ and new-chat buttons; should WhatsApp change them, the icon
+falls back to the bottom-left corner instead of disappearing.
 
 WhatsApp offers no API to a userscript, so each chat is muted through its own
 right-click menu (or the chevron its row shows on hover). The duration is picked
