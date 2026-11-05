@@ -1,6 +1,6 @@
 # tampermonkey-scripts
 
-Personal userscripts for YouTube and for the Riot Games OAuth flow, plus the lint
+Personal userscripts for YouTube, WhatsApp Web and the Riot Games OAuth flow, plus the lint
 and test setup that keeps them honest.
 
 Each script is a single self-contained file. There is no build step, so the file
@@ -17,6 +17,7 @@ a script and confirm the install prompt:
 - [youtube-playback-speed.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-playback-speed.user.js)
 - [youtube-ad-skip.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-ad-skip.user.js)
 - [youtube-no-hotkey-help.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/youtube-no-hotkey-help.user.js)
+- [whatsapp-mute-chats.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/whatsapp-mute-chats.user.js)
 - [riot-fb-oauth-auto.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/riot-fb-oauth-auto.user.js)
 - [riot-google-oauth-auto.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/riot-google-oauth-auto.user.js)
 
@@ -156,6 +157,21 @@ Keeps YouTube's keyboard shortcuts dialog from opening. On French AZERTY it
 fires on `Shift`+`:` and `Shift`+`!`, the same keys that type `/` (search) and
 `8` (seek to 80%), so the keystrokes are left alone and the dialog is closed the
 moment it opens.
+
+### whatsapp-mute-chats
+
+On WhatsApp Web, a bar in the bottom-left corner mutes a chosen set of chats in
+one click ("Couper"), for 8 hours, a week or always, and "Réactiver" unmutes
+them. "Liste" shows the set: "+ Ajouter la discussion ouverte" adds the chat
+currently open, and × takes one out. Chats are known by their name, so renaming
+a group means adding it again.
+
+WhatsApp offers no API to a userscript, so each chat is muted through its own
+right-click menu (or the chevron its row shows on hover), the duration picked and
+the dialog confirmed when there is one. The menu is also what tells a chat that is
+already muted, which is then left alone. The chat list only renders the rows on
+screen, so it is scrolled from the top to find each chat, then put back where it
+was. Archived chats are not in that list and are reported as not found.
 
 ### riot-fb-oauth-auto, riot-google-oauth-auto
 
