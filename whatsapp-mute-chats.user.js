@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Mute Chats
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.5.1
+// @version      1.6.0
 // @description  Mutes, or unmutes, a chosen set of WhatsApp Web chats in one click
 // @match        https://web.whatsapp.com/*
 // @grant        GM_getValue
@@ -465,7 +465,8 @@
   // and each planned row is handled as it shows up, then put back where it was.
   // Steps overlap and a virtual list keeps its rows in any DOM order, so a row
   // is known, and ranked, by its offset from the top of the whole list.
-  async function sweep(plan, mute, duration) {
+  // `act` resolves to 'done' or 'already', and throws when it fails.
+  async function sweep(plan, act) {
     const pane = document.querySelector('#pane-side');
     if (!pane) throw new Error('liste des discussions introuvable');
     const result = { done: 0, already: 0, failed: [] };
@@ -489,7 +490,7 @@
           passed.set(name, position + 1);
           if (!plan.get(name).has(position)) continue;
           try {
-            result[await setMuted(title, row, mute, duration)]++;
+            result[await act(title, row)]++;
           } catch (err) {
             result.failed.push(`${name} (${err.message})`);
           }
@@ -506,6 +507,104 @@
     const missing = [...plan].filter(([name, wanted]) => [...wanted].some(p => p >= (passed.get(name) || 0)))
       .map(([name]) => name);
     return { ...result, missing };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Muting them all at once, through WhatsApp's own multiple selection
+  // ---------------------------------------------------------------------------
+  // The header's ⋮ offers "Select chats", which puts a checkbox on every row
+  // and a bar whose own ⋮ mutes every ticked chat behind a single dialog.
+  const SELECT_CHATS_LABEL = /^(select chats|sélectionner des discussions|sélectionner les discussions)$/i;
+  const SELECTED_LABEL = /^\d+ (selected|sélectionnée?s?)$/i;
+  const CLOSE_ICON = '[data-icon*="close"], [data-icon="x"], [data-icon*="cancel"], [aria-label="Close"], [aria-label="Fermer"]';
+
+  const checkboxOf = (row) => row.querySelector('[role="checkbox"], input[type="checkbox"]');
+  const isChecked = (box) => !!box && (box.getAttribute('aria-checked') === 'true' || box.checked === true);
+  const selecting = () => !!document.querySelector('#pane-side [role="checkbox"], #pane-side input[type="checkbox"]')
+    || !!findByText(SELECTED_LABEL);
+  const buttonOf = (el) => el.closest('button, [role="button"]') || el;
+
+  async function enterSelection() {
+    const anchor = headerSlot()?.anchor;
+    if (!anchor?.matches(MENU_ICON)) return false;
+    press(buttonOf(anchor));
+    const option = await waitFor(() => findByText(SELECT_CHATS_LABEL), MENU_TIMEOUT);
+    if (!option) {
+      closeMenu();
+      return false;
+    }
+    await choose(option);
+    if (await waitFor(selecting, MENU_TIMEOUT)) return true;
+    // Entered but not recognized, it would get in the way of the fallback.
+    closeMenu();
+    return false;
+  }
+
+  // The bar is the nearest block around its "n selected" that holds a ⋮.
+  function selectionBar() {
+    const label = findByText(SELECTED_LABEL);
+    for (let el = label?.parentElement; el && el !== document.body; el = el.parentElement) {
+      if (el.querySelector(MENU_ICON)) return el;
+    }
+    return null;
+  }
+
+  // A tick on the box, or on the row when its box ignores the press.
+  async function select(title, row) {
+    if (isChecked(checkboxOf(row))) return 'done';
+    for (const target of [checkboxOf(row), title].filter(Boolean)) {
+      press(target);
+      if (!checkboxOf(row)) {
+        await sleep(SETTLE_MS);
+        return 'done';
+      }
+      if (await waitFor(() => isChecked(checkboxOf(row)), 500)) return 'done';
+    }
+    throw new Error('case à cocher sans effet');
+  }
+
+  async function muteSelection(duration) {
+    const icon = selectionBar()?.querySelector(MENU_ICON);
+    if (!icon) throw new Error('menu de la sélection introuvable');
+    press(buttonOf(icon));
+    const option = await waitFor(() => findByText(MUTE_LABEL), MENU_TIMEOUT);
+    if (!option) {
+      closeMenu();
+      throw new Error('option de sourdine introuvable');
+    }
+    await choose(option);
+    const choice = await waitFor(() => findByText(DURATIONS[duration].pattern), MENU_TIMEOUT);
+    const confirm = choice && await waitFor(() => findByText(CONFIRM_LABEL), MENU_TIMEOUT);
+    if (!confirm) {
+      closeMenu();
+      throw new Error('fenêtre de sourdine incomplète');
+    }
+    // The text, not the item around it, so a <label> passes it on to its radio.
+    press(choice);
+    await sleep(SETTLE_MS);
+    await choose(confirm);
+    await settle();
+  }
+
+  async function leaveSelection() {
+    if (!selecting()) return;
+    closeMenu();
+    if (await waitFor(() => !selecting(), 500)) return;
+    const close = selectionBar()?.querySelector(CLOSE_ICON);
+    if (close) press(buttonOf(close));
+    await waitFor(() => !selecting(), 1000);
+  }
+
+  // Null when the selection can't be entered, so each chat is muted on its own.
+  async function muteAll(plan, duration) {
+    if (!(await enterSelection())) return null;
+    try {
+      const result = await sweep(plan, select);
+      if (result.done) await muteSelection(duration);
+      return result;
+    } finally {
+      await leaveSelection();
+    }
   }
 
   // Menus and dialogs are mounted when they open, so whatever WhatsApp adds
@@ -765,7 +864,19 @@
         chats = renamed(chats, fresh);
         GM_setValue(CHATS_KEY, chats);
       }
-      const result = await invisibly(() => sweep(rowPlan(chats, fresh || []), mute, savedDuration()));
+      const plan = rowPlan(chats, fresh || []);
+      const duration = savedDuration();
+      const result = await invisibly(async () => {
+        if (mute) {
+          try {
+            const all = await muteAll(plan, duration);
+            if (all) return all;
+          } catch (err) {
+            console.debug('[whatsapp-mute-chats] sélection multiple abandonnée :', err.message);
+          }
+        }
+        return sweep(plan, (title, row) => setMuted(title, row, mute, duration));
+      });
       report(summary(result, mute), result.failed.length > 0 || result.missing.length > 0);
     } catch (err) {
       report(err.message, true);
@@ -820,7 +931,8 @@
     return null;
   }
 
-  // Where the icon goes: right before the ⋮, among the header's buttons.
+  // Where the icon goes: right before the ⋮, among the header's buttons. The
+  // anchor is that ⋮, or the new-chat button when no ⋮ was found.
   function headerSlot() {
     const newChat = [...document.querySelectorAll(NEW_CHAT_ICON)].find(inHeader);
     const best = [...document.querySelectorAll(MENU_ICON)].filter(inHeader)
@@ -834,7 +946,7 @@
     if (!slot?.parent) return null;
     let before = slot.anchor;
     while (before.parentElement !== slot.parent) before = before.parentElement;
-    return { parent: slot.parent, before };
+    return { parent: slot.parent, before, anchor: slot.anchor };
   }
 
   let floating = null;

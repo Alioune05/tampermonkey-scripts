@@ -7,7 +7,7 @@ const FILE = 'whatsapp-mute-chats.user.js';
 const muter = load(FILE, [
   'normalizeName', 'chatEntries', 'sameChat', 'withChat', 'withoutChat', 'renamed', 'matchesQuery',
   'DURATIONS', 'MUTE_LABEL', 'UNMUTE_LABEL', 'CONFIRM_LABEL', 'summary', 'idOf', 'contactNames',
-  'chatDirectory', 'withVisible', 'rowPlan',
+  'chatDirectory', 'withVisible', 'rowPlan', 'SELECT_CHATS_LABEL', 'SELECTED_LABEL',
 ]);
 
 test('a chat name is compared without stray spaces or another accent composition', () => {
@@ -118,6 +118,12 @@ test('the menu tells a muted chat from an unmuted one', () => {
 test('the confirm button is matched whole, never the menu entry', () => {
   for (const text of ['Mettre en sourdine', 'Mute', 'OK']) assert.equal(muter.CONFIRM_LABEL.test(text), true, text);
   assert.equal(muter.CONFIRM_LABEL.test('Mettre en sourdine les notifications'), false);
+});
+
+test('the multiple selection is entered and its bar is found by their labels', () => {
+  for (const text of ['Select chats', 'Sélectionner des discussions']) assert.equal(muter.SELECT_CHATS_LABEL.test(text), true, text);
+  for (const text of ['5 selected', '1 sélectionnée', '12 sélectionnées']) assert.equal(muter.SELECTED_LABEL.test(text), true, text);
+  assert.equal(muter.SELECTED_LABEL.test('Selected'), false);
 });
 
 test('each duration is found in the dialog and in the submenu', () => {
