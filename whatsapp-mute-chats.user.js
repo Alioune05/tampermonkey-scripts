@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Mute Chats
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.5.0
+// @version      1.5.1
 // @description  Mutes, or unmutes, a chosen set of WhatsApp Web chats in one click
 // @match        https://web.whatsapp.com/*
 // @grant        GM_getValue
@@ -165,8 +165,10 @@
 
   const MENU_TIMEOUT = 2000;
   const SUBMENU_TIMEOUT = 800;
-  const CONFIRM_TIMEOUT = 1000;
   const SETTLE_TIMEOUT = 1000;
+  // A menu left open once the duration is taken (the main one, when only its
+  // submenu closes) is closed after this rather than waited out.
+  const LEFTOVER_TIMEOUT = 300;
   // A menu reopened in the middle of the previous one's closing is ignored.
   const SETTLE_MS = 100;
 
@@ -184,9 +186,10 @@
     return waitFor(menuOption, MENU_TIMEOUT);
   }
 
-  // The duration is a submenu opened by hovering "Mute notifications", or a
-  // dialog in older versions, opened by clicking it. The way that worked is
-  // tried first for the next chat, so a failed try is only waited out once.
+  // The duration is a submenu of "Mute notifications", or a dialog in older
+  // versions. A click opens either at once, where a hover may wait for the
+  // pointer to rest. The way that worked is tried first for the next chat, so
+  // a failed try is only waited out once.
   const SUBMENU_WAYS = {
     hover: (item) => hover(item),
     press: (item) => press(item),
@@ -195,13 +198,13 @@
       pressKey(item, 'ArrowRight', 39);
     },
   };
-  let submenuWay = 'hover';
+  let submenuWay = 'press';
 
   async function openDurations(item, duration) {
     const find = () => findByText(DURATIONS[duration].pattern);
     for (const way of [submenuWay, ...Object.keys(SUBMENU_WAYS).filter(w => w !== submenuWay)]) {
       SUBMENU_WAYS[way](item);
-      const choice = await waitFor(find, way === 'press' ? MENU_TIMEOUT : SUBMENU_TIMEOUT);
+      const choice = await waitFor(find, SUBMENU_TIMEOUT);
       if (choice) {
         submenuWay = way;
         return choice;
@@ -227,31 +230,62 @@
     pressKey(item, 'Enter', 13);
   }
 
+  // The submenu's option goes away once taken, while the dialog's radio stays
+  // next to the button that confirms it.
+  async function takeDuration(choice) {
+    const item = itemOf(choice);
+    press(item);
+    const next = await waitFor(() => findByText(CONFIRM_LABEL) || (!isShown(item) && 'taken'), SUBMENU_TIMEOUT);
+    if (!next) {
+      item.focus?.();
+      pressKey(item, 'Enter', 13);
+    } else if (next !== 'taken') {
+      await choose(next);
+    }
+    if (!(await waitFor(menusClosed, LEFTOVER_TIMEOUT))) closeMenu();
+  }
+
+  // Shown with Verbose on in the devtools console, to tell which step is slow.
+  function stopwatch() {
+    const start = performance.now();
+    const laps = [];
+    return {
+      lap: (step) => laps.push(`${step} ${Math.round(performance.now() - start)}ms`),
+      log: (name) => console.debug('[whatsapp-mute-chats]', name, laps.join(', ')),
+    };
+  }
+
   // Resolves to 'done', or 'already' when the chat was in that state.
   async function setMuted(title, row, mute, duration) {
-    const option = await openMenu(title, row);
-    if (!option) throw new Error('menu introuvable');
-    if (UNMUTE_LABEL.test(option.textContent.trim()) === mute) {
-      closeMenu();
-      await settle();
-      return 'already';
-    }
-    if (mute) {
-      const choice = await openDurations(itemOf(option), duration);
-      if (!choice) {
+    const watch = stopwatch();
+    try {
+      const option = await openMenu(title, row);
+      watch.lap('menu');
+      if (!option) throw new Error('menu introuvable');
+      if (UNMUTE_LABEL.test(option.textContent.trim()) === mute) {
         closeMenu();
-        throw new Error('durée introuvable');
+        await settle();
+        watch.lap('déjà');
+        return 'already';
       }
-      await choose(choice);
-      // Only the dialog version asks for a confirmation; the submenu closes
-      // the whole menu instead, which is no reason to wait for one.
-      const confirm = await waitFor(() => findByText(CONFIRM_LABEL) || (menusClosed() && 'closed'), CONFIRM_TIMEOUT);
-      if (confirm && confirm !== 'closed') await choose(confirm);
-    } else {
-      await choose(option);
+      if (mute) {
+        const choice = await openDurations(itemOf(option), duration);
+        watch.lap(`durées (${submenuWay})`);
+        if (!choice) {
+          closeMenu();
+          throw new Error('durée introuvable');
+        }
+        await takeDuration(choice);
+        watch.lap('choisie');
+      } else {
+        await choose(option);
+      }
+      await settle();
+      watch.lap('fermé');
+      return 'done';
+    } finally {
+      watch.log(normalizeName(title.getAttribute('title') || textOf(title)));
     }
-    await settle();
-    return 'done';
   }
 
   // ---------------------------------------------------------------------------
