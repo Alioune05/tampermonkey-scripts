@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Playlist Auto Remove
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.2.0
+// @version      1.2.1
 // @description  Removes a video from the playlist you are watching once it is finished, when ticked for that playlist
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -357,6 +357,14 @@
     return null;
   }
 
+  // The panel's header is painted on its buttons rather than on the row, which
+  // inherits the page's text color: dark on the dark header.
+  function nativeButtonColor(row) {
+    const native = [...row.querySelectorAll('button, yt-icon')]
+      .find(el => isShown(el) && !el.closest('#yts-import, #ytpar-toggle'));
+    return native ? getComputedStyle(native).color : '';
+  }
+
   // YouTube navigates without reloading and redraws the panel's buttons at
   // will, so the box follows the URL and is put back whenever it is wiped. It
   // is read again every time since another tab can tick it.
@@ -365,6 +373,8 @@
     const row = list ? actionRow() : null;
     if (!row) { toggle.remove(); return; }
     if (toggle.parentElement !== row) row.appendChild(toggle);
+    const color = nativeButtonColor(row);
+    if (toggle.style.color !== color) toggle.style.color = color;
     box.checked = isEnabled(list);
   }
 

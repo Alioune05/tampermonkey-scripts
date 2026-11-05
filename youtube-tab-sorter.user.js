@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.16.1
+// @version      1.16.2
 // @description  Track and sort your YouTube videos by duration in a playlist-like panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -1508,6 +1508,14 @@
     return null;
   }
 
+  // The panel's header is painted on its buttons rather than on the row, which
+  // inherits the page's text color: dark on the dark header.
+  function nativeButtonColor(row) {
+    const native = [...row.querySelectorAll('button, yt-icon')]
+      .find(el => isShown(el) && !el.closest('#yts-import, #ytpar-toggle'));
+    return native ? getComputedStyle(native).color : '';
+  }
+
   function headerSpot() {
     for (const selector of HEADER_SPOTS) {
       const spot = [...document.querySelectorAll(selector)].find(isShown);
@@ -1518,6 +1526,7 @@
 
   // Round like the panel's loop and shuffle buttons.
   const importInPanel = document.createElement('button');
+  importInPanel.id = 'yts-import';
   importInPanel.setAttribute('style', `all:unset; box-sizing:border-box; flex:none; width:40px; height:40px;
     border-radius:50%; display:inline-flex; align-items:center; justify-content:center; cursor:pointer; color:inherit;`);
   importInPanel.title = IMPORT_HERE_TITLE;
@@ -1597,6 +1606,10 @@
     else if (checkbox) {
       if (importInPanel.nextElementSibling !== checkbox) row.insertBefore(importInPanel, checkbox);
     } else if (importInPanel.parentElement !== row) row.appendChild(importInPanel);
+    if (row) {
+      const color = nativeButtonColor(row);
+      if (importInPanel.style.color !== color) importInPanel.style.color = color;
+    }
 
     const spot = list && location.pathname === '/playlist' ? headerSpot() : null;
     const placed = !!spot && importInHeader.parentElement === spot.parentElement
