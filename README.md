@@ -202,11 +202,12 @@ lists by phone number, not by a saved name, is not found. The header is
 recognized by its ⋮ and new-chat buttons; should WhatsApp change them, the icon
 falls back to the bottom-left corner instead of disappearing.
 
-WhatsApp offers no API to a userscript, so its own interface is driven. Muting
-goes through its multiple selection: "Select chats" in the header's ⋮, a tick on
-every listed chat, then the selection bar's ⋮, "Mute notifications", the
-duration and a single confirmation for all of them. Should any of it be missing,
-and to unmute, each chat goes through its own
+WhatsApp offers no API to a userscript, so its own interface is driven. Both
+actions go through its multiple selection: "Select chats" in the header's ⋮, a
+tick on every listed chat, then the selection bar's ⋮ and "Mute notifications"
+(with the duration and a single confirmation for all of them) or "Unmute
+notifications". A selection mixing muted and unmuted chats may only be offered
+"Mute". Should any of it be missing, each chat goes through its own
 right-click menu (or the chevron its row shows on hover). The duration is picked
 in the submenu that "Mute notifications" opens on hover, or in the dialog older
 versions show, then confirmed. The events of a real mouse are replayed, with the keyboard as a

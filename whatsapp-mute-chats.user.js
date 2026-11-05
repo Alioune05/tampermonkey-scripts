@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Mute Chats
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.6.0
+// @version      1.7.0
 // @description  Mutes, or unmutes, a chosen set of WhatsApp Web chats in one click
 // @match        https://web.whatsapp.com/*
 // @grant        GM_getValue
@@ -92,6 +92,7 @@
   const UNMUTE_LABEL = /^(réactiver|ne plus mettre en sourdine|unmute)\b/i;
   // The dialog's button, matched whole so the menu entry above never counts.
   const CONFIRM_LABEL = /^(mettre en sourdine|couper|mute|ok)$/i;
+  const UNMUTE_CONFIRM_LABEL = /^(réactiver|unmute)$/i;
 
   const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -563,16 +564,33 @@
     throw new Error('case à cocher sans effet');
   }
 
-  async function muteSelection(duration) {
+  // A selection mixing muted and unmuted chats may only be offered "Mute", in
+  // which case unmuting goes back to one chat at a time.
+  async function openSelectionOption(pattern) {
     const icon = selectionBar()?.querySelector(MENU_ICON);
     if (!icon) throw new Error('menu de la sélection introuvable');
     press(buttonOf(icon));
-    const option = await waitFor(() => findByText(MUTE_LABEL), MENU_TIMEOUT);
+    if (!(await waitFor(menuOption, MENU_TIMEOUT))) {
+      closeMenu();
+      throw new Error('menu de la sélection vide');
+    }
+    const option = findByText(pattern);
     if (!option) {
       closeMenu();
-      throw new Error('option de sourdine introuvable');
+      throw new Error(pattern === MUTE_LABEL ? 'option de sourdine absente' : 'option de réactivation absente');
     }
     await choose(option);
+  }
+
+  async function unmuteSelection() {
+    await openSelectionOption(UNMUTE_LABEL);
+    const confirm = await waitFor(() => findByText(UNMUTE_CONFIRM_LABEL) || (menusClosed() && 'closed'), SUBMENU_TIMEOUT);
+    if (confirm && confirm !== 'closed') await choose(confirm);
+    await settle();
+  }
+
+  async function muteSelection(duration) {
+    await openSelectionOption(MUTE_LABEL);
     const choice = await waitFor(() => findByText(DURATIONS[duration].pattern), MENU_TIMEOUT);
     const confirm = choice && await waitFor(() => findByText(CONFIRM_LABEL), MENU_TIMEOUT);
     if (!confirm) {
@@ -595,12 +613,12 @@
     await waitFor(() => !selecting(), 1000);
   }
 
-  // Null when the selection can't be entered, so each chat is muted on its own.
-  async function muteAll(plan, duration) {
+  // Null when the selection can't be entered, so each chat is handled on its own.
+  async function applyToAll(plan, mute, duration) {
     if (!(await enterSelection())) return null;
     try {
       const result = await sweep(plan, select);
-      if (result.done) await muteSelection(duration);
+      if (result.done) await (mute ? muteSelection(duration) : unmuteSelection());
       return result;
     } finally {
       await leaveSelection();
@@ -867,13 +885,11 @@
       const plan = rowPlan(chats, fresh || []);
       const duration = savedDuration();
       const result = await invisibly(async () => {
-        if (mute) {
-          try {
-            const all = await muteAll(plan, duration);
-            if (all) return all;
-          } catch (err) {
-            console.debug('[whatsapp-mute-chats] sélection multiple abandonnée :', err.message);
-          }
+        try {
+          const all = await applyToAll(plan, mute, duration);
+          if (all) return all;
+        } catch (err) {
+          console.debug('[whatsapp-mute-chats] sélection multiple abandonnée :', err.message);
         }
         return sweep(plan, (title, row) => setMuted(title, row, mute, duration));
       });
