@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.16.0
+// @version      1.16.1
 // @description  Track and sort your YouTube videos by duration in a playlist-like panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -1586,12 +1586,17 @@
 
   // Other scripts put their own buttons in the same spots, so being anywhere
   // after the spot is enough: insisting on the very next place would have two
-  // scripts swap places every second.
+  // scripts swap places every second. In the panel the icon goes before the
+  // auto-remove script's checkbox, whichever script got there first, which
+  // only ever appends it.
   function placeImportButtons() {
     const list = importablePlaylist();
     const row = list && location.pathname === '/watch' ? panelRow() : null;
+    const checkbox = row && [...row.children].find(el => el.id === 'ytpar-toggle');
     if (!row) importInPanel.remove();
-    else if (importInPanel.parentElement !== row) row.appendChild(importInPanel);
+    else if (checkbox) {
+      if (importInPanel.nextElementSibling !== checkbox) row.insertBefore(importInPanel, checkbox);
+    } else if (importInPanel.parentElement !== row) row.appendChild(importInPanel);
 
     const spot = list && location.pathname === '/playlist' ? headerSpot() : null;
     const placed = !!spot && importInHeader.parentElement === spot.parentElement
