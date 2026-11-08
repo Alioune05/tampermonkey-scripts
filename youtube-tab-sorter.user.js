@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.17.0
+// @version      1.17.1
 // @description  Track and sort your YouTube videos by duration in a playlist-like panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -1116,8 +1116,14 @@
     return editPlaylist(playlistId, vids.map(addedVideoId => ({ action: 'ACTION_ADD_VIDEO', addedVideoId })));
   }
 
-  function removeFromPlaylist(playlistId, vid) {
-    return editPlaylist(playlistId, [{ action: 'ACTION_REMOVE_VIDEO_BY_VIDEO_ID', removedVideoId: vid }]);
+  // Removing by video id is acknowledged but ignored outside of Watch Later, so
+  // the entries are looked up for their setVideoId first.
+  async function removeFromPlaylist(playlistId, vid) {
+    const entries = await playlistEntries(playlistId);
+    const actions = (entries || [])
+      .filter(e => e.vid === vid)
+      .map(e => ({ action: 'ACTION_REMOVE_VIDEO', setVideoId: e.setVideoId }));
+    return actions.length > 0 && editPlaylist(playlistId, actions);
   }
 
   function findKey(node, key) {

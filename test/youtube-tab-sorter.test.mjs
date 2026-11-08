@@ -364,7 +364,7 @@ function fakeYouTube({ refused = [], playlists = {}, stored = null, lengths = {}
   const exporter = load(FILE, [
     'PLAYLIST_KEY', 'EXPORTED_KEY', 'PLAYLIST_TITLE', 'PLAYLIST_BATCH', 'PLAYLIST_MAX_PAGES',
     'exportedPlaylists', 'rememberExportedPlaylist', 'sortedItems', 'editPlaylist', 'addToPlaylist', 'findKey', 'textOf', 'readPlaylistPage', 'playlistEntries',
-    'createPlaylist', 'moveActions', 'sortPlaylist', 'exportPlaylist',
+    'createPlaylist', 'moveActions', 'sortPlaylist', 'exportPlaylist', 'removeFromPlaylist',
   ], { innertube, ...storage });
   const content = id => playlists[id].map(e => e.vid);
   // The panel's own entries, sorted by these durations.
@@ -416,6 +416,14 @@ test('dropping exported videos keeps the ones added meanwhile, and announces the
   assert.deepEqual(Object.keys(loadStore()), ['late']);
   assert.deepEqual(readCleared().vids, ['a', 'b']);
   assert.deepEqual(writes, ['yt_sorter_cleared', 'yt_sorter_v1']);
+});
+
+test('a video is removed from a playlist through its entry, wherever it sits', async () => {
+  const yt = fakeYouTube({ playlists: { PL: ['a', 'b', 'c', 'd', 'e'] } });
+  assert.equal(await yt.removeFromPlaylist('PL', 'e'), true);
+  assert.deepEqual(yt.content('PL'), ['a', 'b', 'c', 'd']);
+  assert.equal(await yt.removeFromPlaylist('PL', 'gone'), false);
+  assert.equal(await yt.removeFromPlaylist('GONE', 'a'), false);
 });
 
 test('a refused video only costs itself, not its batch', async () => {
