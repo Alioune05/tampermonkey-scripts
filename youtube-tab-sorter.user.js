@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.16.3
+// @version      1.17.0
 // @description  Track and sort your YouTube videos by duration in a playlist-like panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -133,6 +133,7 @@
   const FINISHED_KEY = 'yt_sorter_finished';
   const PLAYLIST_KEY = 'yt_sorter_playlist';
   const EXPORTED_KEY = 'yt_sorter_exported_playlists';
+  const CLEARED_KEY  = 'yt_sorter_cleared';
 
   function loadStore() {
     try { return JSON.parse(GM_getValue(STORE_KEY, '{}')); } catch (_) { return {}; }
@@ -163,6 +164,18 @@
   function forgetVideo(vid) {
     if (vid === registeredVid) registeredVid = null;
     mutateStore(draft => { delete draft[vid]; });
+  }
+
+  // Every other tab still on one of these videos would put it back
+  // (reassertOwnVideo), so the drop is announced first and each tab leaves its
+  // video out until it moves on (noticeClear).
+  function readCleared() {
+    try { return JSON.parse(GM_getValue(CLEARED_KEY, 'null')) || { at: 0, vids: [] }; } catch (_) { return { at: 0, vids: [] }; }
+  }
+
+  function dropVideos(vids) {
+    GM_setValue(CLEARED_KEY, JSON.stringify({ at: Date.now(), vids }));
+    mutateStore(draft => { for (const vid of vids) delete draft[vid]; });
   }
 
   function currentOrder() {
@@ -1103,6 +1116,10 @@
     return editPlaylist(playlistId, vids.map(addedVideoId => ({ action: 'ACTION_ADD_VIDEO', addedVideoId })));
   }
 
+  function removeFromPlaylist(playlistId, vid) {
+    return editPlaylist(playlistId, [{ action: 'ACTION_REMOVE_VIDEO_BY_VIDEO_ID', removedVideoId: vid }]);
+  }
+
   function findKey(node, key) {
     if (!node || typeof node !== 'object') return undefined;
     if (node[key] !== undefined) return node[key];
@@ -1243,9 +1260,12 @@
   }
 
   // `mode` is 'new' (create a playlist named `title`), 'merge' (add what
-  // `playlistId` lacks, then sort the whole of it) or 'overwrite' (replace its
-  // content). The last two create a new playlist when that one is gone. The
-  // playlist written to is remembered, to be offered first next time.
+  // `playlistId` lacks) or 'overwrite' (replace its content). The last two
+  // create a new playlist when that one is gone. The playlist written to is
+  // remembered, to be offered first next time.
+  //
+  // It is sorted afterwards whatever the mode: a playlist set to take new
+  // videos at the top gets the batches in reverse.
   //
   // One deleted or private video fails its whole batch, so a failed batch is
   // replayed one video at a time to keep the others.
@@ -1284,9 +1304,7 @@
       onProgress(`Ajout ${Math.min(i + PLAYLIST_BATCH, toAdd.length)}/${toAdd.length}`);
     }
 
-    const sorted = mode === 'merge' && existing.length > 0
-      ? await sortPlaylist(playlistId, store, order, onProgress)
-      : true;
+    const sorted = await sortPlaylist(playlistId, store, order, onProgress);
     return { playlistId, added: toAdd.length - skipped, skipped, recreated, sorted };
   }
 
@@ -1704,7 +1722,7 @@
     const btnSkipRemove = makeIconBtn(ICON_SKIP_REMOVE, 'Suivante et retirer (Shift+N)');
     // Skip Keep (Ctrl+N): go to next without removing current from list
     const btnSkipKeep = makeIconBtn(ICON_SKIP_KEEP, 'Suivante, garder dans la liste (Ctrl+N)');
-    const PLAYLIST_BTN_TITLE = 'Envoyer la liste dans une playlist YouTube';
+    const PLAYLIST_BTN_TITLE = 'Envoyer la liste dans une playlist YouTube, puis la vider';
     const btnPlaylist = makeIconBtn(ICON_EXPORT, PLAYLIST_BTN_TITLE);
     const IMPORT_BTN_TITLE = 'Importer les vidéos d\'une playlist YouTube';
     const btnImport = makeIconBtn(ICON_IMPORT, IMPORT_BTN_TITLE);
@@ -2151,6 +2169,11 @@
           store,
           order,
         }, (progress) => { btnPlaylist.title = progress; });
+        // Only what was sent goes: a video another tab added meanwhile stays.
+        dropVideos(Object.keys(store));
+        renderList();
+        updateHeader();
+        updateDot();
         // window.open would be popup-blocked this long after the click.
         GM_openInTab(`https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}`, { active: true });
         const notes = [];
@@ -2303,9 +2326,23 @@
     updateHeader();
   }
 
+  // A drop announced before this tab loaded is not about the page it shows.
+  let clearSeen = readCleared().at;
+
+  function noticeClear() {
+    const cleared = readCleared();
+    if (cleared.at <= clearSeen) return;
+    clearSeen = cleared.at;
+    const vid = currentVid();
+    if (!vid || !cleared.vids.includes(vid)) return;
+    retiredVid = vid;
+    if (registeredVid === vid) registeredVid = null;
+  }
+
   // The watched record expires, but the page that retired a video must not take
   // it back while it is still open on it.
   function isLeftOut(vid) {
+    noticeClear();
     return isFinished(vid) || (!!vid && vid === retiredVid);
   }
 
@@ -2640,6 +2677,24 @@
     if (target && target.vid !== vid) goToVideo(target.vid);
   }
 
+  // The player's own next button follows the playlist. It is pressed once the
+  // removal landed, so the next page's panel no longer lists the video.
+  let removingFromPlaylist = false;
+
+  async function skipAndRemoveFromPlaylist() {
+    const vid = currentVid();
+    const list = new URLSearchParams(location.search).get('list');
+    if (!vid || !list || removingFromPlaylist) return;
+    removingFromPlaylist = true;
+    try {
+      const removed = await removeFromPlaylist(list, vid);
+      document.querySelector('#movie_player .ytp-next-button')?.click();
+      if (!removed) showToast('La vidéo n\'a pas pu être retirée de la playlist.');
+    } finally {
+      removingFromPlaylist = false;
+    }
+  }
+
   window.addEventListener('keydown', (e) => {
     if (e.repeat || isTypingTarget(e.target)) return;
 
@@ -2647,14 +2702,17 @@
     const ctrlN  = e.ctrlKey && !e.shiftKey && !e.metaKey && !e.altKey && e.code === 'KeyN';
     const shiftP = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyP';
     if (!shiftN && !ctrlN && !shiftP) return;
-    // Inside an exported playlist, YouTube's own Shift+N/P follow the playlist.
-    if (inExportedPlaylist()) return;
+    // Inside an exported playlist the other keys are left alone, and Shift+N
+    // moves on in the playlist while taking the current video out of it.
+    const exported = inExportedPlaylist();
+    if (exported && !shiftN) return;
 
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();
 
-    if (shiftP) skipFromShortcut(false, 'prev');
+    if (exported) skipAndRemoveFromPlaylist();
+    else if (shiftP) skipFromShortcut(false, 'prev');
     else skipFromShortcut(shiftN, 'next');
   }, true);
 

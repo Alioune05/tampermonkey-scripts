@@ -304,7 +304,7 @@ test('the SAPISIDHASH is the timestamp and the SHA-1 of "ts sapisid origin"', as
 // per page, wrapped the way the real responses nest them. A batch holding a
 // video listed in `refused` fails whole, the way a deleted video fails the real
 // request.
-function fakeYouTube({ refused = [], playlists = {}, stored = null, lengths = {} } = {}) {
+function fakeYouTube({ refused = [], playlists = {}, stored = null, lengths = {}, addToTop = false } = {}) {
   let created = 0;
   let nextSetId = 0;
   const titles = {};
@@ -324,7 +324,9 @@ function fakeYouTube({ refused = [], playlists = {}, stored = null, lengths = {}
   const suggestion = { playlistVideoRenderer: { videoId: 'suggested' } };
 
   const apply = (list, action) => {
-    if (action.action === 'ACTION_ADD_VIDEO') return list.concat(entry(action.addedVideoId));
+    if (action.action === 'ACTION_ADD_VIDEO') {
+      return addToTop ? [entry(action.addedVideoId), ...list] : list.concat(entry(action.addedVideoId));
+    }
     if (action.action === 'ACTION_REMOVE_VIDEO') return list.filter(e => e.setVideoId !== action.setVideoId);
     const moved = list.find(e => e.setVideoId === action.setVideoId);
     const rest = list.filter(e => e !== moved);
@@ -392,6 +394,28 @@ test('a new playlist without a name gets the default one', async () => {
   const yt = fakeYouTube();
   await yt.run({ mode: 'new', title: '', store: yt.store({ a: 1 }) });
   assert.equal(yt.titles.PL1, 'YouTube Tab Sorter');
+});
+
+test('a playlist that takes new videos at the top still ends up sorted', async () => {
+  const yt = fakeYouTube({ addToTop: true });
+  const result = await yt.run({ mode: 'new', store: yt.store({ a: 1, b: 2, c: 3 }) });
+  assert.equal(result.sorted, true);
+  assert.deepEqual(yt.content('PL1'), ['a', 'b', 'c']);
+});
+
+test('dropping exported videos keeps the ones added meanwhile, and announces the drop first', () => {
+  const storage = fakeStorage({ yt_sorter_v1: JSON.stringify({ a: { vid: 'a' }, b: { vid: 'b' }, late: { vid: 'late' } }) });
+  const writes = [];
+  const GM_setValue = (key, value) => { writes.push(key); storage.GM_setValue(key, value); };
+  const { dropVideos, loadStore, readCleared } = load(
+    FILE,
+    ['loadStore', 'saveStore', 'mutateStore', 'readCleared', 'dropVideos'],
+    { STORE_KEY: 'yt_sorter_v1', CLEARED_KEY: 'yt_sorter_cleared', GM_getValue: storage.GM_getValue, GM_setValue },
+  );
+  dropVideos(['a', 'b']);
+  assert.deepEqual(Object.keys(loadStore()), ['late']);
+  assert.deepEqual(readCleared().vids, ['a', 'b']);
+  assert.deepEqual(writes, ['yt_sorter_cleared', 'yt_sorter_v1']);
 });
 
 test('a refused video only costs itself, not its batch', async () => {

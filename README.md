@@ -84,12 +84,13 @@ off a video page. Set `DEBUG = true` near the top
 of the file to see why a heuristic (autoplay, ad detection, a fetch) declined.
 
 The playlist button sends the whole list, in panel order, to a playlist of the
-signed-in account, then opens it in a new tab. It lists the account's playlists
-(the last one used comes first) and offers to merge into one (add the videos it
-lacks, keep the rest, then sort the whole playlist by duration the way the panel
-is sorted), overwrite one (replace its content), or create a new private one,
-named "YouTube Tab Sorter" unless renamed in the field. A playlist deleted in the
-meantime is recreated. It goes through YouTube's private API (the one the site calls itself),
+signed-in account, sorts the whole playlist by duration the way the panel is
+sorted, empties the list, then opens the playlist in a new tab. It lists the
+account's playlists (the last one used comes first) and offers to merge into one
+(add the videos it lacks, keep the rest), overwrite one (replace its content), or
+create a new private one, named "YouTube Tab Sorter" unless renamed in the field.
+A playlist deleted in the meantime is recreated. Only the videos sent are removed
+from the list, and other tabs still on one of them don't put it back. It goes through YouTube's private API (the one the site calls itself),
 since the public Data API needs an OAuth app, so a change on YouTube's side can
 break it. Videos YouTube refuses (deleted, private) are skipped and counted.
 
@@ -103,8 +104,9 @@ playlist page's own buttons, both reporting what was added in a toast. Mixes
 are endless and generated on the fly, so they get neither.
 
 Watching a playlist the list was sent to (`/watch?v=…&list=…`) leaves the script
-passive: its videos are not added to the list, autoplay and Shift+N/P follow the
-playlist instead of the list, and the dot turns purple.
+passive: its videos are not added to the list, autoplay, Ctrl+N and Shift+P follow
+the playlist instead of the list, and the dot turns purple. Shift+N removes the
+current video from the playlist, then moves on to the playlist's next video.
 
 ### youtube-playlist-sorter
 
