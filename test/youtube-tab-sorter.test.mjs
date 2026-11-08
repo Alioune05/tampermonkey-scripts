@@ -420,10 +420,21 @@ test('dropping exported videos keeps the ones added meanwhile, and announces the
 
 test('a video is removed from a playlist through its entry, wherever it sits', async () => {
   const yt = fakeYouTube({ playlists: { PL: ['a', 'b', 'c', 'd', 'e'] } });
-  assert.equal(await yt.removeFromPlaylist('PL', 'e'), true);
+  assert.equal(await yt.removeFromPlaylist('PL', 'e', await yt.playlistEntries('PL')), true);
   assert.deepEqual(yt.content('PL'), ['a', 'b', 'c', 'd']);
-  assert.equal(await yt.removeFromPlaylist('PL', 'gone'), false);
-  assert.equal(await yt.removeFromPlaylist('GONE', 'a'), false);
+  assert.equal(await yt.removeFromPlaylist('PL', 'gone', await yt.playlistEntries('PL')), false);
+});
+
+test('the next video of a playlist skips the unplayable ones and ends with the playlist', () => {
+  const { nextInPlaylist } = load(FILE, ['nextInPlaylist']);
+  const entries = [
+    { vid: 'a', playable: true },
+    { vid: 'b', playable: false },
+    { vid: 'c', playable: true },
+  ];
+  assert.equal(nextInPlaylist(entries, 'a').vid, 'c');
+  assert.equal(nextInPlaylist(entries, 'c'), null);
+  assert.equal(nextInPlaylist(entries, 'gone'), null);
 });
 
 test('a refused video only costs itself, not its batch', async () => {
@@ -599,4 +610,8 @@ test('the page-side navigator asks the router for the watch page in the attribut
   assert.equal(fired[0].type, 'yt-navigate');
   assert.deepEqual(fired[0].detail.endpoint.watchEndpoint, { videoId: 'abc' });
   assert.equal(fired[0].detail.endpoint.commandMetadata.webCommandMetadata.url, '/watch?v=abc');
+
+  attrs['data-yts-nav'] = '/watch?v=def&list=PL1';
+  listeners['yts-navigate']();
+  assert.deepEqual(fired[1].detail.endpoint.watchEndpoint, { videoId: 'def', playlistId: 'PL1' }, 'stays in the playlist');
 });

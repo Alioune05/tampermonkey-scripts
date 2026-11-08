@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.17.1
+// @version      1.17.2
 // @description  Track and sort your YouTube videos by duration in a playlist-like panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -1117,13 +1117,19 @@
   }
 
   // Removing by video id is acknowledged but ignored outside of Watch Later, so
-  // the entries are looked up for their setVideoId first.
-  async function removeFromPlaylist(playlistId, vid) {
-    const entries = await playlistEntries(playlistId);
-    const actions = (entries || [])
+  // it goes through the setVideoId of the playlist's `entries`.
+  async function removeFromPlaylist(playlistId, vid, entries) {
+    const actions = entries
       .filter(e => e.vid === vid)
       .map(e => ({ action: 'ACTION_REMOVE_VIDEO', setVideoId: e.setVideoId }));
     return actions.length > 0 && editPlaylist(playlistId, actions);
+  }
+
+  // Deleted and private videos are skipped, as the player skips them.
+  function nextInPlaylist(entries, vid) {
+    const at = entries.findIndex(e => e.vid === vid);
+    if (at === -1) return null;
+    return entries.slice(at + 1).find(e => e.playable && e.vid !== vid) || null;
   }
 
   function findKey(node, key) {
@@ -2260,12 +2266,14 @@
     document.addEventListener('yts-navigate', () => {
       const url = document.documentElement.getAttribute('data-yts-nav');
       const app = document.querySelector('ytd-app');
-      const videoId = url && new URL(url, location.origin).searchParams.get('v');
+      const params = url ? new URL(url, location.origin).searchParams : null;
+      const videoId = params && params.get('v');
+      const playlistId = params && params.get('list');
       if (!app || !videoId) return;
       const detail = {
         endpoint: {
           commandMetadata: { webCommandMetadata: { url, webPageType: 'WEB_PAGE_TYPE_WATCH', rootVe: 3832 } },
-          watchEndpoint: { videoId },
+          watchEndpoint: playlistId ? { videoId, playlistId } : { videoId },
         },
       };
       if (typeof app.fire === 'function') app.fire('yt-navigate', detail);
@@ -2288,8 +2296,9 @@
     setTimeout(() => { if (location.href === from) location.href = url; }, SPA_NAV_TIMEOUT);
   }
 
-  function goToVideo(vid) {
-    const url = `/watch?v=${encodeURIComponent(vid)}`;
+  function goToVideo(vid, playlistId = null) {
+    const url = `/watch?v=${encodeURIComponent(vid)}`
+      + (playlistId ? `&list=${encodeURIComponent(playlistId)}` : '');
     const app = document.querySelector('ytd-app');
     if (!app) { location.href = url; return; }
     const from = location.href;
@@ -2683,8 +2692,10 @@
     if (target && target.vid !== vid) goToVideo(target.vid);
   }
 
-  // The player's own next button follows the playlist. It is pressed once the
-  // removal landed, so the next page's panel no longer lists the video.
+  // The player's own next button can't be used: once the current video is out
+  // of the playlist, it leaves the playlist for a suggestion. The next entry is
+  // picked before the removal, and reached once it landed, so the next page's
+  // panel no longer lists the video.
   let removingFromPlaylist = false;
 
   async function skipAndRemoveFromPlaylist() {
@@ -2693,8 +2704,11 @@
     if (!vid || !list || removingFromPlaylist) return;
     removingFromPlaylist = true;
     try {
-      const removed = await removeFromPlaylist(list, vid);
-      document.querySelector('#movie_player .ytp-next-button')?.click();
+      const entries = await playlistEntries(list);
+      if (!entries) { showToast('Playlist illisible, la vidéo n\'a pas été retirée.'); return; }
+      const next = nextInPlaylist(entries, vid);
+      const removed = await removeFromPlaylist(list, vid, entries);
+      if (next) goToVideo(next.vid, list);
       if (!removed) showToast('La vidéo n\'a pas pu être retirée de la playlist.');
     } finally {
       removingFromPlaylist = false;
