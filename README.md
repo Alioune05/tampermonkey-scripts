@@ -78,7 +78,7 @@ once it is over). The player's own ENDED state is polled instead, and trusted on
 when the clock, or that five-second retirement, confirms the video did reach its
 end, so a state left over from the previous video cannot skip the next one.
 
-The dot in the panel's header (and on its buttons) is green when the current video is tracked, blue when
+The dot in the panel's header (on its buttons, and in the corner of the tab's icon) is green when the current video is tracked, blue when
 it was already watched and is deliberately left out, red when it is neither, gray
 off a video page. Set `DEBUG = true` near the top
 of the file to see why a heuristic (autoplay, ad detection, a fetch) declined.

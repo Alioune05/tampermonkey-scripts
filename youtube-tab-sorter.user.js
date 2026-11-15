@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.17.2
+// @version      1.18.0
 // @description  Track and sort your YouTube videos by duration in a playlist-like panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -744,13 +744,76 @@
   const DOT_WATCHED = '#3ea6ff';
   let dotRedTimer = null;
 
-  // The header, the top bar button and the fullscreen tab each carry one.
+  // The header, the top bar button and the fullscreen tab each carry one, and
+  // so does the tab's icon.
   function paintDot(color, title) {
     for (const dot of ui?.dots || []) {
       dot.style.background = color;
       dot.style.cursor = color === DOT_WATCHED ? 'pointer' : '';
       dot.title = title;
     }
+    paintFavicon(color);
+  }
+
+  // YouTube's icon redrawn with the dot in its corner. Its own icon links
+  // declare sizes, which the browser prefers over an unsized one, so they are
+  // taken out rather than outranked.
+  const FAVICON_SIZE = 32;
+  const FAVICON_ID = 'yts-favicon';
+  const faviconUrls = new Map();
+  let faviconBase = null;
+  let faviconColor = null;
+  let faviconUrl = null;
+
+  function loadFaviconBase() {
+    faviconBase ??= new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = '/favicon.ico';
+    });
+    return faviconBase;
+  }
+
+  function faviconWithDot(img, color) {
+    if (faviconUrls.has(color)) return faviconUrls.get(color);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = FAVICON_SIZE;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, FAVICON_SIZE, FAVICON_SIZE);
+    ctx.beginPath();
+    ctx.arc(23, 23, 8, 0, 2 * Math.PI);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#0f0f0f';
+    ctx.stroke();
+    let url = null;
+    try { url = canvas.toDataURL('image/png'); } catch (_) {}
+    faviconUrls.set(color, url);
+    return url;
+  }
+
+  async function paintFavicon(color) {
+    faviconColor = color;
+    const img = await loadFaviconBase();
+    if (!img || faviconColor !== color) return;
+    faviconUrl = faviconWithDot(img, color);
+    placeFavicon();
+  }
+
+  function placeFavicon() {
+    if (!faviconUrl || !document.head) return;
+    for (const link of document.head.querySelectorAll(`link[rel~="icon"]:not(#${FAVICON_ID})`)) link.remove();
+    let link = document.getElementById(FAVICON_ID);
+    if (!link) {
+      link = document.createElement('link');
+      link.id = FAVICON_ID;
+      link.rel = 'icon';
+      link.type = 'image/png';
+      document.head.appendChild(link);
+    }
+    if (link.getAttribute('href') !== faviconUrl) link.href = faviconUrl;
   }
 
   function updateDot() {
@@ -2654,6 +2717,7 @@
     // part of the page they live in, and follow a playlist panel that shows up
     // once the page data lands.
     layout();
+    placeFavicon();
     attachPlayerListeners();
     // Not only on the change event: a background tab has its timers throttled
     // and can miss one, and with a dozen tabs opened at once the tab that was
