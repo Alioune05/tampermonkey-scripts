@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.19.0
+// @version      1.20.0
 // @description  Track and sort your YouTube videos by duration in a playlist-like panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -14,6 +14,7 @@
 // @grant        GM_openInTab
 // @grant        GM_addElement
 // @grant        unsafeWindow
+// @grant        window.close
 // @connect      www.youtube.com
 // @run-at       document-idle
 // @noframes
@@ -130,7 +131,9 @@
   const ENTRY_PREFIX = 'yt_sorter_video:';
   const REV_KEY      = 'yt_sorter_rev';
   const ORDER_KEY    = 'yt_sorter_order';
+  const MANUAL_KEY   = 'yt_sorter_manual';
   const AUTOPLAY_KEY = 'yt_sorter_autoplay';
+  const AUTOCLOSE_KEY = 'yt_sorter_autoclose';
   const PANEL_KEY    = 'yt_sorter_panel_open';
   const CURSOR_KEY   = 'yt_sorter_cursor';
   const SYNC_KEY     = 'yt_sorter_sync';
@@ -288,7 +291,41 @@
     return !v || v.duration == null || !v.title || v.title === v.vid || v.title === 'YouTube';
   }
 
+  function loadManualOrder() {
+    try {
+      const vids = JSON.parse(GM_getValue(MANUAL_KEY, '[]'));
+      return Array.isArray(vids) ? vids : [];
+    } catch (_) { return []; }
+  }
+
+  // The order the videos were dragged into. A video added since has no place
+  // in it yet, so it goes before the first one that lasts longer, which keeps
+  // a list never dragged sorted by duration.
+  function manualItems(store, manual) {
+    const rank = new Map();
+    for (const vid of manual) if (!rank.has(vid)) rank.set(vid, rank.size);
+    const items = Object.values(store);
+    const placed = items.filter(v => rank.has(v.vid)).sort((a, b) => rank.get(a.vid) - rank.get(b.vid));
+    for (const v of sortedItems(items.filter(v => !rank.has(v.vid)), 'asc')) {
+      const at = v.duration == null ? -1 : placed.findIndex(p => p.duration != null && p.duration > v.duration);
+      if (at === -1) placed.push(v);
+      else placed.splice(at, 0, v);
+    }
+    return placed;
+  }
+
+  // `vids` in their new order once `vid` is dropped before or after `target`.
+  function reorder(vids, vid, target, after) {
+    if (vid === target) return vids.slice();
+    const rest = vids.filter(v => v !== vid);
+    const at = rest.indexOf(target);
+    if (at === -1) return vids.slice();
+    rest.splice(after ? at + 1 : at, 0, vid);
+    return rest;
+  }
+
   function sortedItems(store, order) {
+    if (order === 'manual') return manualItems(store, loadManualOrder());
     return Object.values(store).sort((a, b) => {
       if (order === 'asc') {
         // Shorts first, then regular videos, each group sorted by duration asc
@@ -785,6 +822,33 @@
     if (loadStore()[registeredVid] || isLeftOut(registeredVid)) return;
     log('re-registering', registeredVid, 'after another tab overwrote it');
     registerCurrentVideo();
+  }
+
+  // A tab opened in the background closes itself once its video is listed. Only
+  // a tab never looked at: the one being watched, or switched to even for a
+  // moment, stays. The entry has to stay put for a beat first, so the write has
+  // reached the other tabs, and a little longer while its title or length is
+  // missing, which the sync would otherwise have to fetch.
+  const AUTOCLOSE_SETTLE = 1500;
+  const AUTOCLOSE_MAX_WAIT = 10000;
+
+  let seenByUser = document.visibilityState === 'visible';
+  let listedSince = null;
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') seenByUser = true;
+  });
+
+  function maybeAutoClose() {
+    if (seenByUser || !GM_getValue(AUTOCLOSE_KEY, false) || !isVideoPage()) return;
+    const vid = currentVid();
+    const entry = vid ? loadStore()[vid] : null;
+    if (!entry) { listedSince = null; return; }
+    if (listedSince?.vid !== vid) listedSince = { vid, at: Date.now() };
+    const waited = Date.now() - listedSince.at;
+    if (waited < AUTOCLOSE_SETTLE || (isIncomplete(entry) && waited < AUTOCLOSE_MAX_WAIT)) return;
+    log('auto-closing the tab of', vid);
+    window.close();
   }
 
   // A brief add/remove race (stale store write, leftover `ended`) must not
@@ -1372,6 +1436,7 @@
     if (!entries) return false;
     const items = entries.map(e => ({
       ...store[e.vid],
+      vid: e.vid,
       duration: store[e.vid]?.duration ?? e.duration,
       setVideoId: e.setVideoId,
     }));
@@ -1518,6 +1583,9 @@
     item: (current) => `display:flex; align-items:center; padding:4px 8px 4px 0; text-decoration:none; cursor:pointer;
       color:var(--yts-fg); background:${current ? 'var(--yts-active)' : 'transparent'};`,
 
+    handle: `flex:none; width:20px; height:56px; display:inline-flex; align-items:center; justify-content:center;
+      cursor:grab; color:var(--yts-fg2); opacity:0.5;`,
+
     index: `flex:none; width:24px; text-align:center; font:400 12px/15px ${FONT}; color:var(--yts-fg2);`,
 
     thumb: `position:relative; flex:none; width:100px; height:56px; margin-right:8px; border-radius:8px;
@@ -1592,6 +1660,9 @@
   const ICON_SEND = 'M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z';
   const ICON_CLEAR = 'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z';
   const ICON_AUTOPLAY = 'M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z';
+  const ICON_AUTOCLOSE = 'M21 3H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16H3V5h18v14zM9.41 15.95L12 13.36l2.59 2.59L16 14.54l-2.59-2.59L16 9.36l-1.41-1.41L12 10.54 9.41 7.95 8 9.36l2.59 2.59L8 14.54z';
+  const ICON_MANUAL = 'M3 15h18v-2H3v2zm0 4h18v-2H3v2zm0-8h18V9H3v2zm0-6v2h18V5H3z';
+  const ICON_DRAG = 'M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z';
   const ICON_CLOSE = 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z';
   const ICON_CHEVRON = 'M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z';
 
@@ -1852,23 +1923,36 @@
     const btnImport = makeIconBtn(ICON_IMPORT, IMPORT_BTN_TITLE);
     const btnClear = makeIconBtn(ICON_CLEAR, 'Vider la liste');
     const btnAutoplay = makeIconBtn(ICON_AUTOPLAY, '');
+    const btnAutoclose = makeIconBtn(ICON_AUTOCLOSE, '');
+
+    function paintToggle(btn, on, title) {
+      if (on) btn.dataset.pressed = 'true';
+      else delete btn.dataset.pressed;
+      btn.style.background = on ? 'var(--yts-active)' : '';
+      btn.style.opacity = on ? '1' : '0.6';
+      btn.title = title;
+    }
 
     // Read live rather than cached in a local: the setting is shared, and a
     // stale copy made the icon claim the opposite of what autoplay would do.
     function paintAutoplay() {
       const on = GM_getValue(AUTOPLAY_KEY, true);
-      if (on) btnAutoplay.dataset.pressed = 'true';
-      else delete btnAutoplay.dataset.pressed;
-      btnAutoplay.style.background = on ? 'var(--yts-active)' : '';
-      btnAutoplay.style.opacity = on ? '1' : '0.6';
-      btnAutoplay.title = on ? 'Autoplay activé' : 'Autoplay désactivé';
+      paintToggle(btnAutoplay, on, on ? 'Autoplay activé' : 'Autoplay désactivé');
     }
     paintAutoplay();
+
+    function paintAutoclose() {
+      const on = GM_getValue(AUTOCLOSE_KEY, false);
+      paintToggle(btnAutoclose, on, on
+        ? 'Fermeture auto activée : les onglets ouverts en arrière-plan se ferment une fois leur vidéo dans la liste'
+        : 'Fermeture auto désactivée');
+    }
+    paintAutoclose();
 
     // The list on the left, playback on the right.
     const spacer = document.createElement('div');
     spacer.setAttribute('style', 'flex:1;');
-    controls.append(btnSort, btnImport, btnPlaylist, btnClear, spacer, btnAutoplay, btnPrev, btnSkipRemove, btnSkipKeep);
+    controls.append(btnSort, btnImport, btnPlaylist, btnClear, spacer, btnAutoclose, btnAutoplay, btnPrev, btnSkipRemove, btnSkipKeep);
 
     header.append(headTop, controls);
 
@@ -2058,11 +2142,101 @@
       renderList();
     });
 
+    const SORT_LOOKS = {
+      asc: [ICON_ASC, 'Plus courtes en premier'],
+      desc: [ICON_DESC, 'Plus longues en premier'],
+      manual: [ICON_MANUAL, 'Ordre manuel (glisser une vidéo par sa poignée pour la déplacer)'],
+    };
+
     function updateSortButtons() {
-      btnSort.replaceChildren(makeSvgIcon(order === 'asc' ? ICON_ASC : ICON_DESC));
-      btnSort.title = order === 'asc' ? 'Plus courtes en premier' : 'Plus longues en premier';
+      const [icon, title] = SORT_LOOKS[order] || SORT_LOOKS.asc;
+      btnSort.replaceChildren(makeSvgIcon(icon));
+      btnSort.title = title;
     }
     updateSortButtons();
+
+    function setOrder(next) {
+      order = next;
+      GM_setValue(ORDER_KEY, next);
+      updateSortButtons();
+      renderList();
+      updateHeader();
+    }
+
+    GM_addValueChangeListener(ORDER_KEY, (key, oldValue, newValue, remote) => {
+      if (!remote) return;
+      order = newValue;
+      updateSortButtons();
+      requestRender();
+    });
+    GM_addValueChangeListener(MANUAL_KEY, (key, oldValue, newValue, remote) => {
+      if (remote) requestRender();
+    });
+
+    // Dragging rows by their handle. A render meanwhile would tear the dragged
+    // row out of the page, and the drag with it, so renders wait for the drop.
+    let draggedVid = null;
+    let dropMark = null;
+    let renderDeferred = false;
+
+    function clearDropMark() {
+      if (dropMark) dropMark.row.style.boxShadow = '';
+      dropMark = null;
+    }
+
+    function moveVideo(vid, target, after) {
+      const vids = sortedItems(loadStore(), order).map(v => v.vid);
+      GM_setValue(MANUAL_KEY, JSON.stringify(reorder(vids, vid, target, after)));
+      setOrder('manual');
+    }
+
+    listEl.addEventListener('dragover', (e) => {
+      if (!draggedVid) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      const row = e.target.closest?.('[data-vid]');
+      if (!row || !listEl.contains(row)) return;
+      const rect = row.getBoundingClientRect();
+      const after = e.clientY > rect.top + rect.height / 2;
+      if (dropMark?.row === row && dropMark.after === after) return;
+      clearDropMark();
+      row.style.boxShadow = `inset 0 ${after ? -2 : 2}px 0 var(--yts-fg)`;
+      dropMark = { row, after };
+    });
+
+    listEl.addEventListener('drop', (e) => {
+      if (!draggedVid) return;
+      e.preventDefault();
+      const mark = dropMark;
+      const vid = draggedVid;
+      clearDropMark();
+      if (mark) moveVideo(vid, mark.row.dataset.vid, mark.after);
+    });
+
+    function makeHandle(v, row) {
+      const handle = document.createElement('span');
+      handle.setAttribute('style', S.handle);
+      handle.title = 'Glisser pour déplacer';
+      handle.draggable = true;
+      handle.appendChild(makeSvgIcon(ICON_DRAG, 18));
+      handle.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); });
+      handle.addEventListener('dragstart', (e) => {
+        e.stopPropagation();
+        draggedVid = v.vid;
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', v.vid);
+        e.dataTransfer.setDragImage(row, 10, 28);
+        // Dimmed after the browser took its picture of the row.
+        requestAnimationFrame(() => { row.style.opacity = '0.4'; });
+      });
+      handle.addEventListener('dragend', () => {
+        draggedVid = null;
+        clearDropMark();
+        row.style.opacity = '';
+        if (renderDeferred) renderList();
+      });
+      return handle;
+    }
 
     // Laid out like a row of YouTube's playlist panel: its slot (▶ for the one
     // playing), the thumbnail with the length over it, the title and channel.
@@ -2119,8 +2293,8 @@
         renderList();
       });
 
-      a.addEventListener('mouseover', () => { a.style.background = isCurrent ? rest : 'var(--yts-hover)'; delBtn.style.visibility = 'visible'; });
-      a.addEventListener('mouseout',  () => { a.style.background = rest; delBtn.style.visibility = 'hidden'; });
+      a.addEventListener('mouseover', () => { a.style.background = isCurrent ? rest : 'var(--yts-hover)'; delBtn.style.visibility = 'visible'; a.firstChild.style.opacity = '1'; });
+      a.addEventListener('mouseout',  () => { a.style.background = rest; delBtn.style.visibility = 'hidden'; a.firstChild.style.opacity = '0.5'; });
       // Through YouTube's router, like the next and previous buttons: a plain
       // link reloads the page, which drops fullscreen. A middle or modified
       // click still opens a new tab.
@@ -2130,12 +2304,15 @@
         if (v.vid !== currentVid()) goToVideo(v.vid);
       });
 
-      a.append(slot, thumb, info, delBtn);
+      a.dataset.vid = v.vid;
+      a.append(makeHandle(v, a), slot, thumb, info, delBtn);
       return a;
     }
 
     function renderList(scrollToCurrent = false) {
       if (!listOpen) return;
+      renderDeferred = !!draggedVid;
+      if (renderDeferred) return;
       const store = loadStore();
       const vid = currentVid();
       const syncing = new Set(loadSync()?.pending || []);
@@ -2209,11 +2386,12 @@
       setOverlayOpen(false);
     }, true);
 
+    // The dragged order stays saved while a duration order is shown, and comes
+    // back after the longest-first one.
     btnSort.addEventListener('click', () => {
-      order = order === 'asc' ? 'desc' : 'asc';
-      GM_setValue(ORDER_KEY, order);
-      updateSortButtons();
-      renderList();
+      if (order === 'asc') setOrder('desc');
+      else if (order === 'desc' && loadManualOrder().length > 0) setOrder('manual');
+      else setOrder('asc');
     });
 
     // A hand-curated list is not something to drop on a stray click.
@@ -2228,6 +2406,7 @@
       registeredVid = null;
       retiredVid = null;
       mutateStore(draft => { for (const vid of Object.keys(draft)) delete draft[vid]; });
+      GM_setValue(MANUAL_KEY, '[]');
       // Emptying the list is also the reset for the watched videos: without it
       // they could never be tracked again.
       GM_setValue(FINISHED_KEY, '{}');
@@ -2321,6 +2500,13 @@
     });
 
     GM_addValueChangeListener(AUTOPLAY_KEY, paintAutoplay);
+
+    btnAutoclose.addEventListener('click', () => {
+      GM_setValue(AUTOCLOSE_KEY, !GM_getValue(AUTOCLOSE_KEY, false));
+      paintAutoclose();
+    });
+
+    GM_addValueChangeListener(AUTOCLOSE_KEY, () => { paintAutoclose(); maybeAutoClose(); });
 
     // Escape closes the panel when it floats over the page; folded into the
     // watch page it is part of it, and stays.
@@ -2761,6 +2947,7 @@
       return;
     }
     checkPlaybackFinished();
+    maybeAutoClose();
     if (++ticks % HOUSEKEEPING_EVERY) return;
     // Put the panel and its buttons back whenever YouTube redraws or moves the
     // part of the page they live in, and follow a playlist panel that shows up

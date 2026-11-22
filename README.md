@@ -41,13 +41,20 @@ Anywhere else, a button in YouTube's top bar drops it down. Clicking a video in
 it goes through YouTube's router, so fullscreen survives. Durations, titles and
 channels missing from the player are filled in by scraping the watch page in the
 background; the queue lives in shared storage, so it survives navigation and is
-picked up by whichever tab is still open. That storage has no compare-and-swap,
-so two tabs adding their video at the same instant used to erase one another: with
-a batch of tabs opened at once, several would end up with a red dot until they
-were reloaded one by one. A tab whose own video disappears from a write it did not
-make now adds it back, on the change event, once a second, and one last time when
-the tab goes away, since a tab closed right after being overwritten would
-otherwise take its video with it.
+picked up by whichever tab is still open. Each video is stored under its own key:
+with the whole list in one value, a tab writing back its stale copy erased the
+videos other tabs had just added, so a batch of tabs opened at once lost some of
+them, even after showing a green dot.
+
+Every row has a handle on its left: dragging a video by it moves it anywhere in
+the list and switches the panel to a manual order, which next, previous, autoplay
+and the playlist export all follow. A video added afterwards is slotted before
+the first one that lasts longer. The sort button cycles through shortest first,
+longest first, and back to the saved manual order.
+
+With the auto-close button on (next to autoplay), a tab opened in the background
+closes itself once its video is in the list, so opening a batch of videos from the
+feed leaves only the feed. A tab you have looked at, even briefly, stays open.
 
 | Shortcut | Action |
 | --- | --- |

@@ -74,6 +74,40 @@ test('ascending order groups shorts first, unknown durations last', () => {
   );
 });
 
+// --- manual order ----------------------------------------------------------
+
+const manual = load(FILE, ['sortedItems', 'manualItems', 'reorder']);
+
+test('a dragged video lands before or after its target', () => {
+  assert.deepEqual(manual.reorder(['a', 'b', 'c', 'd'], 'a', 'c', true), ['b', 'c', 'a', 'd']);
+  assert.deepEqual(manual.reorder(['a', 'b', 'c', 'd'], 'd', 'b', false), ['a', 'd', 'b', 'c']);
+  assert.deepEqual(manual.reorder(['a', 'b'], 'a', 'a', true), ['a', 'b'], 'dropped on itself');
+  assert.deepEqual(manual.reorder(['a', 'b'], 'a', 'gone', true), ['a', 'b'], 'target left meanwhile');
+});
+
+test('the manual order is kept, and a video added since is slotted by its length', () => {
+  const store = {
+    long: { vid: 'long', duration: 600 },
+    short: { vid: 'short', duration: 100 },
+    mid: { vid: 'mid', duration: 300 },
+    added: { vid: 'added', duration: 200 },
+    unknown: { vid: 'unknown', duration: null },
+  };
+  // Dragged long to the top; "removed" left the list since.
+  const order = manual.manualItems(store, ['long', 'removed', 'short', 'mid']).map(v => v.vid);
+  assert.deepEqual(order, ['added', 'long', 'short', 'mid', 'unknown']);
+  assert.deepEqual(
+    manual.manualItems(store, []).map(v => v.vid),
+    manual.sortedItems(store, 'asc').map(v => v.vid),
+    'never dragged, it is the shortest-first order',
+  );
+});
+
+test('a playlist holding a video twice keeps both entries in manual order', () => {
+  const entries = [{ vid: 'a', setVideoId: 's1' }, { vid: 'b', setVideoId: 's2' }, { vid: 'a', setVideoId: 's3' }];
+  assert.deepEqual(manual.manualItems(entries, ['b', 'a']).map(v => v.setVideoId), ['s2', 's1', 's3']);
+});
+
 // --- watch page scraping ---------------------------------------------------
 
 const scrape = load(FILE, ['jsonUnescape', 'DETAILS_WINDOW', 'parseVideoData']);
