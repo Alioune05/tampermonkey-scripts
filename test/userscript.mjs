@@ -58,12 +58,14 @@ export function load(file, names, injected = {}) {
   return new Function(...params, body)(...params.map(key => injected[key]));
 }
 
-/** In-memory stand-in for the GM_getValue/GM_setValue pair. */
+/** In-memory stand-in for the GM_*Value storage API. */
 export function fakeStorage(initial = {}) {
   const values = { ...initial };
   return {
     values,
     GM_getValue: (key, fallback) => (key in values ? values[key] : fallback),
     GM_setValue: (key, value) => { values[key] = value; },
+    GM_deleteValue: (key) => { delete values[key]; },
+    GM_listValues: () => Object.keys(values),
   };
 }

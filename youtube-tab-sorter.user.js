@@ -1,12 +1,14 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.18.0
+// @version      1.19.0
 // @description  Track and sort your YouTube videos by duration in a playlist-like panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
 // @grant        GM_setValue
 // @grant        GM_getValue
+// @grant        GM_deleteValue
+// @grant        GM_listValues
 // @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
 // @grant        GM_openInTab
@@ -124,7 +126,9 @@
   // ---------------------------------------------------------------------------
   // Storage
   // ---------------------------------------------------------------------------
-  const STORE_KEY    = 'yt_sorter_v1';
+  const LEGACY_STORE_KEY = 'yt_sorter_v1';
+  const ENTRY_PREFIX = 'yt_sorter_video:';
+  const REV_KEY      = 'yt_sorter_rev';
   const ORDER_KEY    = 'yt_sorter_order';
   const AUTOPLAY_KEY = 'yt_sorter_autoplay';
   const PANEL_KEY    = 'yt_sorter_panel_open';
@@ -135,26 +139,74 @@
   const EXPORTED_KEY = 'yt_sorter_exported_playlists';
   const CLEARED_KEY  = 'yt_sorter_cleared';
 
+  // Each video is its own value. GM_getValue reads a per-tab copy that other
+  // tabs' writes reach asynchronously, so with the whole list in one value, a
+  // tab writing back its copy erased every entry added elsewhere since, and put
+  // back every entry removed elsewhere. With a dozen tabs registering at once,
+  // a video could be lost after its tab had shown it as listed and been closed.
+  function readEntries() {
+    const raw = {};
+    for (const key of GM_listValues()) {
+      if (!key.startsWith(ENTRY_PREFIX)) continue;
+      const value = GM_getValue(key);
+      if (typeof value === 'string') raw[key.slice(ENTRY_PREFIX.length)] = value;
+    }
+    return raw;
+  }
+
+  function parseEntries(raw) {
+    const store = {};
+    for (const [vid, json] of Object.entries(raw)) {
+      try { store[vid] = JSON.parse(json); } catch (_) {}
+    }
+    return store;
+  }
+
   function loadStore() {
-    try { return JSON.parse(GM_getValue(STORE_KEY, '{}')); } catch (_) { return {}; }
+    return parseEntries(readEntries());
   }
 
-  function saveStore(data) {
-    GM_setValue(STORE_KEY, JSON.stringify(data));
-  }
-
-  // The store is one shared JSON blob, so a snapshot taken before some other
-  // work (sorting, picking the next video) is already stale by the time it is
-  // written back: another tab may have added or removed an entry meanwhile.
-  // Mutations go through here so the read always sits right against the write.
+  // Values are compared before writing, so only the entries the mutator touched
+  // are written: an entry this tab's copy holds stale is never written back.
   // Returns whatever the mutator returns, or the updated store when it returns
   // nothing, so a caller that needs to read the result back doesn't parse twice.
   function mutateStore(fn) {
-    const store = loadStore();
+    const raw = readEntries();
+    const store = parseEntries(raw);
     const result = fn(store);
-    saveStore(store);
+    let changed = false;
+    for (const vid of Object.keys(raw)) {
+      if (store[vid]) continue;
+      GM_deleteValue(ENTRY_PREFIX + vid);
+      changed = true;
+    }
+    for (const [vid, entry] of Object.entries(store)) {
+      const json = JSON.stringify(entry);
+      if (json === raw[vid]) continue;
+      GM_setValue(ENTRY_PREFIX + vid, json);
+      changed = true;
+    }
+    // Other tabs can only listen to a key they name, so this one stands for all
+    // the entries.
+    if (changed) GM_setValue(REV_KEY, `${Date.now()}:${Math.random()}`);
     return result === undefined ? store : result;
   }
+
+  // Lists saved by a version that kept every video in a single value.
+  function migrateLegacyStore() {
+    const legacy = GM_getValue(LEGACY_STORE_KEY);
+    if (legacy === undefined) return;
+    let entries = {};
+    try { entries = JSON.parse(legacy) || {}; } catch (_) {}
+    mutateStore(draft => {
+      for (const [vid, entry] of Object.entries(entries)) {
+        if (entry && !draft[vid]) draft[vid] = entry;
+      }
+    });
+    GM_deleteValue(LEGACY_STORE_KEY);
+  }
+
+  migrateLegacyStore();
 
   // The video this tab put in the list, as long as it is still the one on
   // screen. Kept so a write from another tab that dropped it can be undone
@@ -723,12 +775,9 @@
     }
   }
 
-  // GM storage has no compare-and-swap, and a write carries the writer's whole
-  // snapshot of the list. Two tabs registering their own video at the same
-  // moment (a handful of videos opened in background tabs at once) both read the
-  // blob before the other writes, so the second write erases the first one's
-  // entry. The tab that lost has nothing left to trigger a retry, which is why
-  // that video only appeared after reloading its tab. Put it back instead.
+  // Safety net for an entry this tab registered and something else deleted
+  // without announcing it (a list cleared from another tab, a script version
+  // still writing the whole list at once): put it back while the page shows it.
   function reassertOwnVideo() {
     if (!registeredVid || registeredVid !== currentVid()) return;
     // Runs on every write from another tab, so the extra storage read only
@@ -2178,7 +2227,7 @@
       if (!confirm(message)) return;
       registeredVid = null;
       retiredVid = null;
-      saveStore({});
+      mutateStore(draft => { for (const vid of Object.keys(draft)) delete draft[vid]; });
       // Emptying the list is also the reset for the watched videos: without it
       // they could never be tracked again.
       GM_setValue(FINISHED_KEY, '{}');
@@ -2296,7 +2345,7 @@
   // ---------------------------------------------------------------------------
   // Mirror what the tab running the sync writes, entry by entry
   // ---------------------------------------------------------------------------
-  GM_addValueChangeListener(STORE_KEY, (key, oldValue, newValue, remote) => {
+  GM_addValueChangeListener(REV_KEY, (key, oldValue, newValue, remote) => {
     if (!remote) return;
     reassertOwnVideo();
     requestRender();

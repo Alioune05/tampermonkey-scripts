@@ -403,19 +403,60 @@ test('a playlist that takes new videos at the top still ends up sorted', async (
   assert.deepEqual(yt.content('PL1'), ['a', 'b', 'c']);
 });
 
+const STORE_NAMES = ['readEntries', 'parseEntries', 'loadStore', 'mutateStore'];
+const STORE_CONSTANTS = { ENTRY_PREFIX: 'v:', REV_KEY: 'rev', LEGACY_STORE_KEY: 'legacy' };
+const entries = vids => Object.fromEntries(vids.map(vid => [`v:${vid}`, JSON.stringify({ vid })]));
+
 test('dropping exported videos keeps the ones added meanwhile, and announces the drop first', () => {
-  const storage = fakeStorage({ yt_sorter_v1: JSON.stringify({ a: { vid: 'a' }, b: { vid: 'b' }, late: { vid: 'late' } }) });
+  const storage = fakeStorage(entries(['a', 'b', 'late']));
   const writes = [];
   const GM_setValue = (key, value) => { writes.push(key); storage.GM_setValue(key, value); };
   const { dropVideos, loadStore, readCleared } = load(
     FILE,
-    ['loadStore', 'saveStore', 'mutateStore', 'readCleared', 'dropVideos'],
-    { STORE_KEY: 'yt_sorter_v1', CLEARED_KEY: 'yt_sorter_cleared', GM_getValue: storage.GM_getValue, GM_setValue },
+    [...STORE_NAMES, 'readCleared', 'dropVideos'],
+    { ...STORE_CONSTANTS, CLEARED_KEY: 'yt_sorter_cleared', ...storage, GM_setValue },
   );
   dropVideos(['a', 'b']);
   assert.deepEqual(Object.keys(loadStore()), ['late']);
   assert.deepEqual(readCleared().vids, ['a', 'b']);
-  assert.deepEqual(writes, ['yt_sorter_cleared', 'yt_sorter_v1']);
+  assert.deepEqual(writes, ['yt_sorter_cleared', 'rev']);
+});
+
+test('a tab writing a stale copy of the list cannot erase or revive another tab\'s video', () => {
+  const storage = fakeStorage(entries(['old', 'gone']));
+  const tab = load(FILE, STORE_NAMES, { ...STORE_CONSTANTS, ...storage });
+  tab.mutateStore((draft) => {
+    // Another tab writes between this tab's read and its write.
+    tab.mutateStore((other) => { other.mine = { vid: 'mine' }; delete other.gone; });
+    draft.old.duration = 60;
+    draft.yours = { vid: 'yours' };
+  });
+  const store = tab.loadStore();
+  assert.deepEqual(Object.keys(store).sort(), ['mine', 'old', 'yours']);
+  assert.equal(store.old.duration, 60);
+});
+
+test('only the entries a mutation changes are written', () => {
+  const storage = fakeStorage(entries(['a', 'b']));
+  const writes = [];
+  const GM_setValue = (key, value) => { writes.push(key); storage.GM_setValue(key, value); };
+  const tab = load(FILE, STORE_NAMES, { ...STORE_CONSTANTS, ...storage, GM_setValue });
+  tab.mutateStore(() => {});
+  assert.deepEqual(writes, [], 'nothing changed, nothing written, no other tab woken');
+  tab.mutateStore((draft) => { draft.b.title = 'B'; });
+  assert.deepEqual(writes, ['v:b', 'rev']);
+});
+
+test('a list saved in a single value is split into one value per video', () => {
+  const storage = fakeStorage({
+    legacy: JSON.stringify({ a: { vid: 'a', duration: 1 }, b: { vid: 'b', duration: 2 } }),
+    ...entries(['b']),
+  });
+  const tab = load(FILE, [...STORE_NAMES, 'migrateLegacyStore'], { ...STORE_CONSTANTS, ...storage });
+  tab.migrateLegacyStore();
+  assert.deepEqual(tab.loadStore(), { a: { vid: 'a', duration: 1 }, b: { vid: 'b' } }, 'a newer entry wins');
+  assert.equal('legacy' in storage.values, false);
+  tab.migrateLegacyStore();
 });
 
 test('a video is removed from a playlist through its entry, wherever it sits', async () => {

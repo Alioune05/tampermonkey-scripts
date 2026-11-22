@@ -6,6 +6,8 @@ import globals from 'globals';
 const userscriptGlobals = {
   GM_getValue: 'readonly',
   GM_setValue: 'readonly',
+  GM_deleteValue: 'readonly',
+  GM_listValues: 'readonly',
   GM_addValueChangeListener: 'readonly',
   GM_xmlhttpRequest: 'readonly',
   GM_openInTab: 'readonly',
