@@ -47,18 +47,35 @@ test('mergeDuration keeps a real duration over a leftover ad', () => {
   assert.equal(duration.mergeDuration(null, null), null);
 });
 
-test('a short reads its own player, not the hidden watch player left from a long video', () => {
-  const fakePlayer = (seconds) => {
-    const video = { duration: seconds };
-    return { classList: { contains: () => false }, querySelector: sel => (sel === 'video' ? video : null) };
-  };
-  const players = { '#movie_player': fakePlayer(1200), '#shorts-player': fakePlayer(30) };
-  const page = load(FILE, ['moviePlayer', 'videoDetails', 'parseClock', 'looksLikeAdDuration', 'isAdPlaying', 'getDuration'], {
+function fakePage(pathname, players) {
+  return load(FILE, ['moviePlayer', 'videoDetails', 'metaDuration', 'parseClock', 'isAdPlaying', 'playingVideoId', 'getDuration'], {
     document: { querySelector: sel => players[sel] ?? null },
-    location: { pathname: '/shorts/abc' },
+    location: { pathname },
     window: {},
   });
+}
+
+function fakePlayer(seconds, { details, playingId } = {}) {
+  const video = { duration: seconds };
+  return {
+    classList: { contains: () => false },
+    querySelector: sel => (sel === 'video' ? video : null),
+    getPlayerResponse: () => (details ? { videoDetails: details } : null),
+    getVideoData: () => ({ video_id: playingId }),
+  };
+}
+
+test('a short reads its own player, not the hidden watch player left from a long video', () => {
+  const page = fakePage('/shorts/abc', { '#movie_player': fakePlayer(1200), '#shorts-player': fakePlayer(30) });
   assert.equal(page.getDuration('abc'), 30);
+});
+
+test('after an in-page navigation the metadata wins over the previous video still in the element', () => {
+  const player = fakePlayer(1132, { details: { videoId: 'abc', lengthSeconds: '20' }, playingId: 'abc' });
+  assert.equal(fakePage('/watch', { '#movie_player': player }).getDuration('abc'), 20);
+
+  const stale = fakePlayer(1132, { playingId: 'previous' });
+  assert.equal(fakePage('/watch', { '#movie_player': stale }).getDuration('abc'), null, 'wait for the player to switch');
 });
 
 test('a missing channel does not make an entry incomplete', () => {

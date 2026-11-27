@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.20.1
+// @version      1.20.2
 // @description  Track and sort your YouTube videos by duration in a playlist-like panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -77,25 +77,25 @@
     return playerSec <= 60 && playerSec < metaSec * 0.5;
   }
 
-  // While an ad plays, the <video> element and the progress bar describe the
-  // ad, not the video. They can still hold that duration for a moment after
-  // the ad ends, so metadata wins whenever it is available.
-  function getDuration(vid) {
-    const metaSec = parseInt(videoDetails(vid)?.lengthSeconds, 10);
-    const trustedMeta = Number.isFinite(metaSec) && metaSec > 0 ? metaSec : null;
+  function metaDuration(vid) {
+    const seconds = parseInt(videoDetails(vid)?.lengthSeconds, 10);
+    return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+  }
 
-    if (isAdPlaying()) return trustedMeta;
+  // The <video> element and the progress bar describe the ad while one plays,
+  // and survive an in-page navigation still describing the previous video, so
+  // metadata checked against the video id wins whenever it is available.
+  function getDuration(vid) {
+    const trustedMeta = metaDuration(vid);
+    if (trustedMeta || isAdPlaying()) return trustedMeta;
+
+    const playingId = playingVideoId();
+    if (playingId && playingId !== vid) return null;
 
     const player = moviePlayer();
     const video = player?.querySelector('video');
-    const playerSec = (video && video.duration && isFinite(video.duration))
-      ? Math.round(video.duration) : null;
-    if (playerSec && !looksLikeAdDuration(playerSec, trustedMeta)) return playerSec;
-
-    const barSec = parseClock(player?.querySelector('.ytp-time-duration')?.textContent);
-    if (barSec && !looksLikeAdDuration(barSec, trustedMeta)) return barSec;
-
-    return trustedMeta;
+    if (video && video.duration && isFinite(video.duration)) return Math.round(video.duration);
+    return parseClock(player?.querySelector('.ytp-time-duration')?.textContent);
   }
 
   // Don't replace a real duration with a leftover ad duration.
@@ -775,8 +775,9 @@
       const isShort = location.pathname.startsWith('/shorts/') || !!draft[vid]?.isShort;
       // The player may not expose the duration yet: keep the known one rather
       // than nulling it, which would send the video to the end of the list.
-      // Also keep a previously stored real duration over a leftover ad.
-      const knownDuration = mergeDuration(duration, draft[vid]?.duration);
+      // Also keep a previously stored real duration over a leftover ad, unless
+      // metadata vouches for this one: the stored one may be another video's.
+      const knownDuration = metaDuration(vid) ?? mergeDuration(duration, draft[vid]?.duration);
       // Don't overwrite a good title with a generic one
       const prevSync = draft[vid]?.sync;
       if (!titleIsGeneric || !draft[vid]?.title || draft[vid].title === vid) {
