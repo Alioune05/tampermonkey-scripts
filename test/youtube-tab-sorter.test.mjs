@@ -47,6 +47,20 @@ test('mergeDuration keeps a real duration over a leftover ad', () => {
   assert.equal(duration.mergeDuration(null, null), null);
 });
 
+test('a short reads its own player, not the hidden watch player left from a long video', () => {
+  const fakePlayer = (seconds) => {
+    const video = { duration: seconds };
+    return { classList: { contains: () => false }, querySelector: sel => (sel === 'video' ? video : null) };
+  };
+  const players = { '#movie_player': fakePlayer(1200), '#shorts-player': fakePlayer(30) };
+  const page = load(FILE, ['moviePlayer', 'videoDetails', 'parseClock', 'looksLikeAdDuration', 'isAdPlaying', 'getDuration'], {
+    document: { querySelector: sel => players[sel] ?? null },
+    location: { pathname: '/shorts/abc' },
+    window: {},
+  });
+  assert.equal(page.getDuration('abc'), 30);
+});
+
 test('a missing channel does not make an entry incomplete', () => {
   const complete = { vid: 'a', title: 'Titre', duration: 120, channel: '' };
   assert.equal(duration.isIncomplete(complete), false);

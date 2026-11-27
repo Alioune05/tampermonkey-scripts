@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.20.0
+// @version      1.20.1
 // @description  Track and sort your YouTube videos by duration in a playlist-like panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -40,8 +40,10 @@
   // ---------------------------------------------------------------------------
   // Duration extraction
   // ---------------------------------------------------------------------------
+  // A shorts page keeps the watch player of the last regular video in the DOM,
+  // hidden, ahead of the shorts player and still describing that video.
   function moviePlayer() {
-    return document.querySelector('#movie_player, #shorts-player, .html5-video-player');
+    return document.querySelector(location.pathname.startsWith('/shorts/') ? '#shorts-player' : '#movie_player');
   }
 
   // Player metadata for the requested video, or null if the page still holds
@@ -84,12 +86,13 @@
 
     if (isAdPlaying()) return trustedMeta;
 
-    const video = document.querySelector('video');
+    const player = moviePlayer();
+    const video = player?.querySelector('video');
     const playerSec = (video && video.duration && isFinite(video.duration))
       ? Math.round(video.duration) : null;
     if (playerSec && !looksLikeAdDuration(playerSec, trustedMeta)) return playerSec;
 
-    const barSec = parseClock(document.querySelector('.ytp-time-duration')?.textContent);
+    const barSec = parseClock(player?.querySelector('.ytp-time-duration')?.textContent);
     if (barSec && !looksLikeAdDuration(barSec, trustedMeta)) return barSec;
 
     return trustedMeta;
@@ -2621,7 +2624,7 @@
   let lastPageVid = null;
 
   function playerVideo() {
-    return document.querySelector('#movie_player video, #shorts-player video');
+    return moviePlayer()?.querySelector('video') || null;
   }
 
   // Drop the video from the list and remember it as watched, keeping its slot so
