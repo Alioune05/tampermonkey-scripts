@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Mute Chats
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.7.0
+// @version      1.7.1
 // @description  Mutes, or unmutes, a chosen set of WhatsApp Web chats in one click
 // @match        https://web.whatsapp.com/*
 // @grant        GM_getValue
@@ -516,13 +516,14 @@
   // The header's ⋮ offers "Select chats", which puts a checkbox on every row
   // and a bar whose own ⋮ mutes every ticked chat behind a single dialog.
   const SELECT_CHATS_LABEL = /^(select chats|sélectionner des discussions|sélectionner les discussions)$/i;
-  const SELECTED_LABEL = /^\d+ (selected|sélectionnée?s?)$/i;
+  const SELECTED_LABEL = /^(\d+\s+(\S+\s+)?(selected|sélectionnée?s?)|(selected|sélectionnée?s?)\s*:?\s*\d+)$/i;
+  const SELECTED_COUNT = '[data-testid="multi-select-bar-selected-count"]';
   const CLOSE_ICON = '[data-icon*="close"], [data-icon="x"], [data-icon*="cancel"], [aria-label="Close"], [aria-label="Fermer"]';
 
   const checkboxOf = (row) => row.querySelector('[role="checkbox"], input[type="checkbox"]');
   const isChecked = (box) => !!box && (box.getAttribute('aria-checked') === 'true' || box.checked === true);
   const selecting = () => !!document.querySelector('#pane-side [role="checkbox"], #pane-side input[type="checkbox"]')
-    || !!findByText(SELECTED_LABEL);
+    || isShown(document.querySelector(SELECTED_COUNT)) || !!findByText(SELECTED_LABEL);
   const buttonOf = (el) => el.closest('button, [role="button"]') || el;
 
   async function enterSelection() {
@@ -541,11 +542,17 @@
     return false;
   }
 
-  // The bar is the nearest block around its "n selected" that holds a ⋮.
+  // The bar is the nearest block around its "n selected" that holds a ⋮, or,
+  // when that count can't be found, around the ✕ that leaves the selection.
+  // The count's test id holds in every language, its text only in two.
   function selectionBar() {
-    const label = findByText(SELECTED_LABEL);
-    for (let el = label?.parentElement; el && el !== document.body; el = el.parentElement) {
-      if (el.querySelector(MENU_ICON)) return el;
+    const count = document.querySelector(SELECTED_COUNT);
+    const label = isShown(count) ? count : findByText(SELECTED_LABEL);
+    const starts = label ? [label] : [...document.querySelectorAll(CLOSE_ICON)].filter(inHeader);
+    for (const start of starts) {
+      for (let el = start.parentElement; el && el !== document.body; el = el.parentElement) {
+        if ([...el.querySelectorAll(MENU_ICON)].some(inHeader)) return el;
+      }
     }
     return null;
   }
@@ -884,16 +891,21 @@
       }
       const plan = rowPlan(chats, fresh || []);
       const duration = savedDuration();
+      let bulkError = '';
       const result = await invisibly(async () => {
         try {
           const all = await applyToAll(plan, mute, duration);
           if (all) return all;
         } catch (err) {
-          console.debug('[whatsapp-mute-chats] sélection multiple abandonnée :', err.message);
+          bulkError = err.message;
+          console.warn('[whatsapp-mute-chats] sélection multiple abandonnée :', err.message);
         }
+        // Each chat's own menu acts on the selection while it is still on.
+        if (selecting()) throw new Error(`sélection multiple bloquée${bulkError ? ` (${bulkError})` : ''}`);
         return sweep(plan, (title, row) => setMuted(title, row, mute, duration));
       });
-      report(summary(result, mute), result.failed.length > 0 || result.missing.length > 0);
+      const note = bulkError ? ` · sélection multiple : ${bulkError}` : '';
+      report(summary(result, mute) + note, result.failed.length > 0 || result.missing.length > 0);
     } catch (err) {
       report(err.message, true);
     } finally {

@@ -122,7 +122,9 @@ test('the confirm button is matched whole, never the menu entry', () => {
 
 test('the multiple selection is entered and its bar is found by their labels', () => {
   for (const text of ['Select chats', 'Sélectionner des discussions']) assert.equal(muter.SELECT_CHATS_LABEL.test(text), true, text);
-  for (const text of ['5 selected', '1 sélectionnée', '12 sélectionnées']) assert.equal(muter.SELECTED_LABEL.test(text), true, text);
+  for (const text of ['5 selected', '1 sélectionnée', '12 sélectionnées', '2 chats selected', '3 discussions sélectionnées', 'Sélectionnées : 4']) {
+    assert.equal(muter.SELECTED_LABEL.test(text), true, text);
+  }
   assert.equal(muter.SELECTED_LABEL.test('Selected'), false);
 });
 
