@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.20.2
+// @version      1.20.3
 // @description  Track and sort your YouTube videos by duration in a playlist-like panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -104,6 +104,14 @@
     if (existing == null) return incoming;
     if (looksLikeAdDuration(incoming, existing)) return existing;
     return incoming;
+  }
+
+  // The shorts player never plays a pre-roll, so its length is never an ad and
+  // always wins. Guarding it would keep a short saved with the previous long
+  // video's length, and that short would then never count as finished.
+  function storedDuration(incoming, existing, onShorts) {
+    if (onShorts) return incoming ?? existing ?? null;
+    return mergeDuration(incoming, existing);
   }
 
   function formatDuration(s) {
@@ -772,12 +780,13 @@
 
     const store = mutateStore(draft => {
       // Preserve isShort=true if already set — YouTube redirects /shorts/id to /watch?v=id
-      const isShort = location.pathname.startsWith('/shorts/') || !!draft[vid]?.isShort;
+      const onShorts = location.pathname.startsWith('/shorts/');
+      const isShort = onShorts || !!draft[vid]?.isShort;
       // The player may not expose the duration yet: keep the known one rather
       // than nulling it, which would send the video to the end of the list.
       // Also keep a previously stored real duration over a leftover ad, unless
       // metadata vouches for this one: the stored one may be another video's.
-      const knownDuration = metaDuration(vid) ?? mergeDuration(duration, draft[vid]?.duration);
+      const knownDuration = metaDuration(vid) ?? storedDuration(duration, draft[vid]?.duration, onShorts);
       // Don't overwrite a good title with a generic one
       const prevSync = draft[vid]?.sync;
       if (!titleIsGeneric || !draft[vid]?.title || draft[vid].title === vid) {

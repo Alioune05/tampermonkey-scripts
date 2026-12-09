@@ -10,6 +10,7 @@ const duration = load(FILE, [
   'formatDuration',
   'looksLikeAdDuration',
   'mergeDuration',
+  'storedDuration',
   'isIncomplete',
   'sortedItems',
 ]);
@@ -45,6 +46,12 @@ test('mergeDuration keeps a real duration over a leftover ad', () => {
   assert.equal(duration.mergeDuration(null, 600), 600, 'unknown must not erase');
   assert.equal(duration.mergeDuration(600, null), 600);
   assert.equal(duration.mergeDuration(null, null), null);
+});
+
+test('a short replaces a length saved from the previous long video', () => {
+  assert.equal(duration.storedDuration(52, 213, true), 52, 'the shorts player has no pre-roll');
+  assert.equal(duration.storedDuration(null, 52, true), 52, 'unknown must not erase');
+  assert.equal(duration.storedDuration(15, 600, false), 600, 'a watch page still guards against ads');
 });
 
 function fakePage(pathname, players) {
