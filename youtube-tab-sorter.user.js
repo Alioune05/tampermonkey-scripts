@@ -1579,8 +1579,12 @@
 
     content: 'display:flex; flex-direction:column; flex:1; min-height:0;',
 
-    search: `all:unset; box-sizing:border-box; width:100%; height:36px; padding:0 14px; border-radius:18px;
+    search: `all:unset; box-sizing:border-box; width:100%; height:36px; padding:0 36px 0 14px; border-radius:18px;
       background:var(--yts-field); color:var(--yts-fg); font:400 14px/36px ${FONT};`,
+
+    searchClear: `all:unset; box-sizing:border-box; position:absolute; top:50%; right:6px; transform:translateY(-50%);
+      width:28px; height:28px; border-radius:50%; display:none; align-items:center; justify-content:center;
+      cursor:pointer; color:var(--yts-fg2);`,
 
     list: 'flex:1; min-height:0; overflow-y:auto; padding:4px 0 8px;',
 
@@ -2125,7 +2129,16 @@
     searchInput.type = 'text';
     searchInput.placeholder = 'Rechercher une vidéo...';
     searchInput.setAttribute('style', S.search);
-    searchRow.appendChild(searchInput);
+    const searchBox = document.createElement('div');
+    searchBox.setAttribute('style', 'position:relative;');
+    const searchClear = document.createElement('button');
+    searchClear.setAttribute('style', S.searchClear);
+    searchClear.title = 'Effacer la recherche';
+    searchClear.appendChild(makeSvgIcon(ICON_CLOSE, 18));
+    searchClear.addEventListener('mouseover', () => { searchClear.style.color = 'var(--yts-fg)'; searchClear.style.background = 'var(--yts-hover)'; });
+    searchClear.addEventListener('mouseout',  () => { searchClear.style.color = 'var(--yts-fg2)'; searchClear.style.background = ''; });
+    searchBox.append(searchInput, searchClear);
+    searchRow.appendChild(searchBox);
 
     // List
     const listEl = document.createElement('div');
@@ -2143,7 +2156,14 @@
 
     searchInput.addEventListener('input', () => {
       searchQuery = searchInput.value.toLowerCase().trim();
+      searchClear.style.display = searchInput.value ? 'inline-flex' : 'none';
       renderList();
+    });
+
+    searchClear.addEventListener('click', () => {
+      searchInput.value = '';
+      searchInput.dispatchEvent(new Event('input'));
+      searchInput.focus();
     });
 
     const SORT_LOOKS = {
