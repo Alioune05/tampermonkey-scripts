@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Tab Sorter
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.20.3
+// @version      1.21.0
 // @description  Track and sort your YouTube videos by duration in a playlist-like panel
 // @match        *://www.youtube.com/*
 // @match        *://youtube.com/*
@@ -1222,6 +1222,17 @@
     if (location.pathname !== '/watch') return false;
     const list = new URLSearchParams(location.search).get('list');
     return !!list && exportedPlaylists().includes(list);
+  }
+
+  // YouTube's queue is a playlist named TLPQ… that only reaches the URL once
+  // the queue moves on: on the video it was started from, the playlist panel
+  // showing without any `list` is the only sign of it.
+  function inQueue() {
+    if (location.pathname !== '/watch') return false;
+    const list = new URLSearchParams(location.search).get('list');
+    if (list) return list.startsWith('TLPQ');
+    const spot = watchSpot();
+    return !!spot && !spot.hidden && spot.getClientRects().length > 0;
   }
 
   // The script can run in an isolated world where the page's `ytcfg` object is
@@ -2785,7 +2796,7 @@
       retireVideo(vid);
     }
     // Shorts have no post-roll, and loop instead of ending.
-    if (location.pathname === '/watch' && GM_getValue(AUTOPLAY_KEY, true)) scheduleSkip(video, vid);
+    if (location.pathname === '/watch' && GM_getValue(AUTOPLAY_KEY, true) && !inQueue()) scheduleSkip(video, vid);
   }
 
   // Ads, source swaps, and a still-loading <video> all fire `ended`. None of
@@ -2826,7 +2837,8 @@
     return true;
   }
 
-  // Retire the video, then move on unless autoplay is off. Shared by every way
+  // Retire the video, then move on unless autoplay is off or YouTube's queue
+  // decides what comes next. Shared by every way
   // of noticing the end, so whichever one fires first wins and the others are
   // no-ops for that video.
   function finishVideo(vid) {
@@ -2838,7 +2850,7 @@
 
     retireVideo(vid);
 
-    if (!GM_getValue(AUTOPLAY_KEY, true)) return;
+    if (!GM_getValue(AUTOPLAY_KEY, true) || inQueue()) return;
     if (next && next.vid !== vid) goToVideo(next.vid);
   }
 
@@ -3055,6 +3067,8 @@
     const ctrlN  = e.ctrlKey && !e.shiftKey && !e.metaKey && !e.altKey && e.code === 'KeyN';
     const shiftP = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyP';
     if (!shiftN && !ctrlN && !shiftP) return;
+    // YouTube's own keys already walk its queue.
+    if (inQueue()) return;
     // Inside an exported playlist the other keys are left alone, and Shift+N
     // moves on in the playlist while taking the current video out of it.
     const exported = inExportedPlaylist();

@@ -115,6 +115,10 @@ passive: its videos are not added to the list, autoplay, Ctrl+N and Shift+P foll
 the playlist instead of the list, and the dot turns purple. Shift+N removes the
 current video from the playlist, then moves on to the playlist's next video.
 
+While YouTube's queue plays, the script stops steering: a finished video is
+still retired from the list, but YouTube moves on to the queue's next video, and
+Shift+N, Ctrl+N and Shift+P are left to YouTube, so Shift+N follows the queue.
+
 ### youtube-playlist-sorter
 
 On a playlist page, a button right under the header's Play all, save and share

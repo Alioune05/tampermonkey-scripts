@@ -666,6 +666,21 @@ test('only an exported playlist on a watch page counts as one', () => {
   assert.equal(at('https://www.youtube.com/watch?v=a&list=LAST', { yt_sorter_playlist: 'LAST' }), true);
 });
 
+test('the queue counts as one from its TLPQ list, or from a playlist panel showing without a list', () => {
+  const at = (href, panel = null) => load(FILE, ['watchSpot', 'inQueue'], {
+    location: new URL(href),
+    document: { querySelector: () => panel },
+  }).inQueue();
+  const shown = { hidden: false, getClientRects: () => [{}] };
+  const hidden = { hidden: true, getClientRects: () => [] };
+  assert.equal(at('https://www.youtube.com/watch?v=a&list=TLPQMTIxMjIwMjY&index=2'), true);
+  assert.equal(at('https://www.youtube.com/watch?v=a', shown), true);
+  assert.equal(at('https://www.youtube.com/watch?v=a', hidden), false);
+  assert.equal(at('https://www.youtube.com/watch?v=a'), false);
+  assert.equal(at('https://www.youtube.com/watch?v=a&list=PL1', shown), false);
+  assert.equal(at('https://www.youtube.com/shorts/a', shown), false);
+});
+
 test('a playlist deleted on YouTube is recreated instead of failing', async () => {
   const yt = fakeYouTube();
   const result = await yt.run({ mode: 'merge', playlistId: 'GONE', store: yt.store({ a: 1, b: 2 }) });
