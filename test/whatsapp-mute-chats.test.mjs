@@ -6,8 +6,8 @@ const FILE = 'whatsapp-mute-chats.user.js';
 
 const muter = load(FILE, [
   'normalizeName', 'chatEntries', 'sameChat', 'withChat', 'withoutChat', 'renamed', 'matchesQuery',
-  'DURATIONS', 'MUTE_LABEL', 'UNMUTE_LABEL', 'CONFIRM_LABEL', 'summary', 'idOf', 'contactNames',
-  'chatDirectory', 'withVisible', 'rowPlan', 'SELECT_CHATS_LABEL', 'SELECTED_LABEL',
+  'DURATIONS', 'BELL', 'STRUCK_BELL', 'bellAction', 'summary', 'idOf', 'contactNames',
+  'chatDirectory', 'withVisible', 'rowPlan',
 ]);
 
 test('a chat name is compared without stray spaces or another accent composition', () => {
@@ -104,36 +104,24 @@ test('two chats sharing a name are told apart by their rank in the list', () => 
   assert.deepEqual(muter.rowPlan([{ id: null, name: 'Seul' }], []).get('Seul').size, 1);
 });
 
-test('the menu tells a muted chat from an unmuted one', () => {
-  for (const text of ['Mettre en sourdine les notifications', 'Mute notifications']) {
-    assert.equal(muter.MUTE_LABEL.test(text), true, text);
-    assert.equal(muter.UNMUTE_LABEL.test(text), false, text);
-  }
-  for (const text of ['Réactiver les notifications', 'Unmute notifications']) {
-    assert.equal(muter.UNMUTE_LABEL.test(text), true, text);
-    assert.equal(muter.MUTE_LABEL.test(text), false, text);
-  }
+test("a chat's menu shows the bell its entry leads to", () => {
+  assert.equal(muter.bellAction('ic-notifications-off', false), 'mute');
+  assert.equal(muter.bellAction('ic-notifications', false), 'unmute');
 });
 
-test('the confirm button is matched whole, never the menu entry', () => {
-  for (const text of ['Mettre en sourdine', 'Mute', 'OK']) assert.equal(muter.CONFIRM_LABEL.test(text), true, text);
-  assert.equal(muter.CONFIRM_LABEL.test('Mettre en sourdine les notifications'), false);
+test("the selection's menu shows the bell of the chats ticked", () => {
+  assert.equal(muter.bellAction('ic-notifications-filled', true), 'mute');
+  assert.equal(muter.bellAction('ic-notifications-off', true), 'unmute');
 });
 
-test('the multiple selection is entered and its bar is found by their labels', () => {
-  for (const text of ['Select chats', 'Sélectionner des discussions']) assert.equal(muter.SELECT_CHATS_LABEL.test(text), true, text);
-  for (const text of ['5 selected', '1 sélectionnée', '12 sélectionnées', '2 chats selected', '3 discussions sélectionnées', 'Sélectionnées : 4']) {
-    assert.equal(muter.SELECTED_LABEL.test(text), true, text);
-  }
-  assert.equal(muter.SELECTED_LABEL.test('Selected'), false);
+test('an entry without a bell is neither', () => {
+  for (const icon of ['ic-check-box', 'ic-arrow-right', '', undefined]) assert.equal(muter.bellAction(icon, false), null);
 });
 
-test('each duration is found in the dialog and in the submenu', () => {
+test('each duration has its place in the submenu and its hours in the dialog', () => {
   const { DURATIONS } = muter;
-  for (const text of ['8 heures', 'Pendant 8 heures', 'For 8 hours']) assert.equal(DURATIONS['8h'].pattern.test(text), true, text);
-  for (const text of ['1 semaine', 'For 1 week']) assert.equal(DURATIONS.week.pattern.test(text), true, text);
-  for (const text of ['Toujours', 'Always']) assert.equal(DURATIONS.always.pattern.test(text), true, text);
-  assert.equal(DURATIONS['8h'].pattern.test('18 heures'), false);
+  assert.deepEqual(Object.values(DURATIONS).map(d => d.index), [0, 1, 2]);
+  assert.deepEqual(Object.values(DURATIONS).map(d => d.hours), ['8', '168', 'Infinity']);
 });
 
 test('the summary counts what was done and names what was not', () => {

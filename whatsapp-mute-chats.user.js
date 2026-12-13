@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WhatsApp Mute Chats
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.7.1
+// @version      1.8.0
 // @description  Mutes, or unmutes, a chosen set of WhatsApp Web chats in one click
 // @match        https://web.whatsapp.com/*
 // @grant        GM_getValue
@@ -71,11 +71,12 @@
     return chatEntries(GM_getValue(CHATS_KEY, []));
   }
 
-  // The mute dialog lists bare durations, the newer submenu prefixes them.
+  // The submenu lists the durations in this order, without icons, and the
+  // selection's dialog gives each radio its number of hours.
   const DURATIONS = {
-    '8h': { label: '8 heures', pattern: /^(pendant |for )?8 (heures|hours)$/i },
-    week: { label: '1 semaine', pattern: /^(pendant |for )?1 (semaine|week)$/i },
-    always: { label: 'Toujours', pattern: /^(toujours|always)$/i },
+    '8h': { label: '8 heures', index: 0, hours: '8' },
+    week: { label: '1 semaine', index: 1, hours: '168' },
+    always: { label: 'Toujours', index: 2, hours: 'Infinity' },
   };
 
   function savedDuration() {
@@ -87,12 +88,19 @@
   // Muting one chat, through its right-click menu
   // ---------------------------------------------------------------------------
   // WhatsApp has no API a userscript can reach, so its own menu is clicked.
-  // Which of these two the menu offers is also what tells a muted chat apart.
-  const MUTE_LABEL = /^(mettre en sourdine|couper les notifications|mute)\b/i;
-  const UNMUTE_LABEL = /^(réactiver|ne plus mettre en sourdine|unmute)\b/i;
-  // The dialog's button, matched whole so the menu entry above never counts.
-  const CONFIRM_LABEL = /^(mettre en sourdine|couper|mute|ok)$/i;
-  const UNMUTE_CONFIRM_LABEL = /^(réactiver|unmute)$/i;
+  // Its labels follow the user's language and its class names every release,
+  // so things are found by the name its icons keep in their <title>, by test
+  // id, role and position, never by what they read.
+  const BELL = /^ic-notifications/;
+  const STRUCK_BELL = 'ic-notifications-off';
+
+  // A chat's menu shows the bell its entry leads to, the selection's menu the
+  // bell of the chats ticked, so the struck-out bell mutes in the first and
+  // unmutes in the second. Which one is offered tells a muted chat apart.
+  function bellAction(icon, inSelection) {
+    if (!BELL.test(icon || '')) return null;
+    return (icon === STRUCK_BELL) !== inSelection ? 'mute' : 'unmute';
+  }
 
   const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -106,24 +114,55 @@
 
   const isShown = (el) => !!el && el.getClientRects().length > 0;
 
-  // Menus and dialogs are drawn outside the chat list and the open chat, so a
-  // group called "Toujours" or a message saying "Mute" is never clicked, nor
-  // an entry of this script's own menu.
+  // Menus and dialogs are drawn outside the chat list and the open chat, so an
+  // icon in a row or a message is never taken for theirs.
   const NOT_MENUS = '#pane-side, #main, #wamute-button, #wamute-menu';
 
-  function findByText(pattern) {
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    for (let node; (node = walker.nextNode());) {
-      const el = node.parentElement;
-      if (!pattern.test(node.nodeValue.trim()) || !isShown(el)) continue;
-      if (el.closest(NOT_MENUS)) continue;
-      return el;
+  // The first icon is the one leading an entry, before any submenu arrow.
+  const iconOf = (el) => el?.querySelector('svg > title')?.textContent.trim() || '';
+
+  function withIcon(root, name) {
+    return [...root.querySelectorAll('svg > title')]
+      .filter(title => title.textContent.trim() === name)
+      .map(title => title.closest('svg'));
+  }
+
+  const shownMenus = () => [...document.querySelectorAll('[role="menu"]')].filter(m => isShown(m) && !m.closest(NOT_MENUS));
+  const entriesOf = (menu) => [...menu.querySelectorAll('[role="menuitem"]')];
+
+  function menuEntry(matches) {
+    for (const menu of shownMenus()) {
+      const entry = entriesOf(menu).find(e => matches(iconOf(e)));
+      if (entry) return entry;
     }
     return null;
   }
 
-  function menuOption() {
-    return findByText(MUTE_LABEL) || findByText(UNMUTE_LABEL);
+  const bellEntry = () => menuEntry(icon => BELL.test(icon));
+
+  const POPUP = '[data-testid="confirm-popup"], [role="dialog"]';
+  const MUTE_DIALOG = '[data-testid="mute-popup"]';
+
+  // Cancel comes first among a dialog's buttons and the action last, in the
+  // markup whichever way the language reads.
+  function confirmButton() {
+    for (const popup of document.querySelectorAll(POPUP)) {
+      if (!isShown(popup) || popup.closest(NOT_MENUS)) continue;
+      const buttons = [...popup.querySelectorAll('[role="group"] button, [role="group"] [role="button"]')].filter(isShown);
+      if (buttons.length) return buttons[buttons.length - 1];
+    }
+    return null;
+  }
+
+  // The dialog's radio, or the submenu next to the entry that opened it.
+  function durationOption(duration, entry = null) {
+    const { index, hours } = DURATIONS[duration];
+    const radio = [...document.querySelectorAll(`${MUTE_DIALOG} input[type="radio"]`)].find(r => r.value === hours);
+    const label = radio && (radio.closest('label') || radio);
+    if (isShown(label)) return label;
+    const submenu = shownMenus().find(menu => !(entry && menu.contains(entry))
+      && entriesOf(menu).length === Object.keys(DURATIONS).length && entriesOf(menu).every(e => !iconOf(e)));
+    return submenu ? entriesOf(submenu)[index] : null;
   }
 
   function pressKey(el, key, keyCode) {
@@ -178,13 +217,13 @@
   async function openMenu(title, row) {
     hover(title);
     mouse(title, ['contextmenu'], 2);
-    const option = await waitFor(menuOption, MENU_TIMEOUT);
-    if (option) return option;
+    const entry = await waitFor(bellEntry, MENU_TIMEOUT);
+    if (entry) return entry;
     // The chevron a row shows on hover opens the same menu.
-    const icon = await waitFor(() => row.querySelector('[data-icon*="down"]'), 1000);
-    if (!icon) return null;
-    press(icon.closest('button, [role="button"]') || icon.parentElement);
-    return waitFor(menuOption, MENU_TIMEOUT);
+    const chevron = await waitFor(() => withIcon(row, 'ic-expand-more')[0], 1000);
+    if (!chevron) return null;
+    press(buttonOf(chevron));
+    return waitFor(bellEntry, MENU_TIMEOUT);
   }
 
   // The duration is a submenu of "Mute notifications", or a dialog in older
@@ -202,7 +241,7 @@
   let submenuWay = 'press';
 
   async function openDurations(item, duration) {
-    const find = () => findByText(DURATIONS[duration].pattern);
+    const find = () => durationOption(duration, item);
     for (const way of [submenuWay, ...Object.keys(SUBMENU_WAYS).filter(w => w !== submenuWay)]) {
       SUBMENU_WAYS[way](item);
       const choice = await waitFor(find, SUBMENU_TIMEOUT);
@@ -214,7 +253,7 @@
     return null;
   }
 
-  const menusClosed = () => !menuOption() && !findByText(CONFIRM_LABEL);
+  const menusClosed = () => !shownMenus().length && !confirmButton();
 
   async function settle() {
     await waitFor(menusClosed, SETTLE_TIMEOUT);
@@ -236,7 +275,7 @@
   async function takeDuration(choice) {
     const item = itemOf(choice);
     press(item);
-    const next = await waitFor(() => findByText(CONFIRM_LABEL) || (!isShown(item) && 'taken'), SUBMENU_TIMEOUT);
+    const next = await waitFor(() => confirmButton() || (!isShown(item) && 'taken'), SUBMENU_TIMEOUT);
     if (!next) {
       item.focus?.();
       pressKey(item, 'Enter', 13);
@@ -263,7 +302,7 @@
       const option = await openMenu(title, row);
       watch.lap('menu');
       if (!option) throw new Error('menu introuvable');
-      if (UNMUTE_LABEL.test(option.textContent.trim()) === mute) {
+      if ((bellAction(iconOf(option), false) === 'mute') !== mute) {
         closeMenu();
         await settle();
         watch.lap('déjà');
@@ -515,22 +554,22 @@
   // ---------------------------------------------------------------------------
   // The header's ⋮ offers "Select chats", which puts a checkbox on every row
   // and a bar whose own ⋮ mutes every ticked chat behind a single dialog.
-  const SELECT_CHATS_LABEL = /^(select chats|sélectionner des discussions|sélectionner les discussions)$/i;
-  const SELECTED_LABEL = /^(\d+\s+(\S+\s+)?(selected|sélectionnée?s?)|(selected|sélectionnée?s?)\s*:?\s*\d+)$/i;
-  const SELECTED_COUNT = '[data-testid="multi-select-bar-selected-count"]';
-  const CLOSE_ICON = '[data-icon*="close"], [data-icon="x"], [data-icon*="cancel"], [aria-label="Close"], [aria-label="Fermer"]';
+  const SELECTION_BAR = '[data-testid="multi-select-bar"]';
+  const MORE_ICON = 'ic-more-vert';
+  const MUTED_MARK = '[data-testid="mute-notifications-refreshed"]';
 
   const checkboxOf = (row) => row.querySelector('[role="checkbox"], input[type="checkbox"]');
   const isChecked = (box) => !!box && (box.getAttribute('aria-checked') === 'true' || box.checked === true);
-  const selecting = () => !!document.querySelector('#pane-side [role="checkbox"], #pane-side input[type="checkbox"]')
-    || isShown(document.querySelector(SELECTED_COUNT)) || !!findByText(SELECTED_LABEL);
+  const selectionBar = () => [...document.querySelectorAll(SELECTION_BAR)].find(isShown) || null;
+  const selecting = () => !!selectionBar();
   const buttonOf = (el) => el.closest('button, [role="button"]') || el;
+  const isMutedRow = (row) => !!row.querySelector(MUTED_MARK) || withIcon(row, STRUCK_BELL).length > 0;
 
   async function enterSelection() {
-    const anchor = headerSlot()?.anchor;
-    if (!anchor?.matches(MENU_ICON)) return false;
-    press(buttonOf(anchor));
-    const option = await waitFor(() => findByText(SELECT_CHATS_LABEL), MENU_TIMEOUT);
+    const slot = headerSlot();
+    if (!slot?.menu) return false;
+    press(buttonOf(slot.anchor));
+    const option = await waitFor(() => menuEntry(icon => icon === 'ic-check-box'), MENU_TIMEOUT);
     if (!option) {
       closeMenu();
       return false;
@@ -540,21 +579,6 @@
     // Entered but not recognized, it would get in the way of the fallback.
     closeMenu();
     return false;
-  }
-
-  // The bar is the nearest block around its "n selected" that holds a ⋮, or,
-  // when that count can't be found, around the ✕ that leaves the selection.
-  // The count's test id holds in every language, its text only in two.
-  function selectionBar() {
-    const count = document.querySelector(SELECTED_COUNT);
-    const label = isShown(count) ? count : findByText(SELECTED_LABEL);
-    const starts = label ? [label] : [...document.querySelectorAll(CLOSE_ICON)].filter(inHeader);
-    for (const start of starts) {
-      for (let el = start.parentElement; el && el !== document.body; el = el.parentElement) {
-        if ([...el.querySelectorAll(MENU_ICON)].some(inHeader)) return el;
-      }
-    }
-    return null;
   }
 
   // A tick on the box, or on the row when its box ignores the press.
@@ -571,40 +595,41 @@
     throw new Error('case à cocher sans effet');
   }
 
-  // A selection mixing muted and unmuted chats may only be offered "Mute", in
-  // which case unmuting goes back to one chat at a time.
-  async function openSelectionOption(pattern) {
-    const icon = selectionBar()?.querySelector(MENU_ICON);
+  // A selection mixing muted and unmuted chats is only offered "Mute", hence
+  // only the chats not yet in the wanted state are ticked.
+  async function openSelectionOption(mute) {
+    const bar = selectionBar();
+    const icon = bar && withIcon(bar, MORE_ICON)[0];
     if (!icon) throw new Error('menu de la sélection introuvable');
     press(buttonOf(icon));
-    if (!(await waitFor(menuOption, MENU_TIMEOUT))) {
+    const option = await waitFor(bellEntry, MENU_TIMEOUT);
+    if (!option) {
       closeMenu();
       throw new Error('menu de la sélection vide');
     }
-    const option = findByText(pattern);
-    if (!option) {
+    if ((bellAction(iconOf(option), true) === 'mute') !== mute) {
       closeMenu();
-      throw new Error(pattern === MUTE_LABEL ? 'option de sourdine absente' : 'option de réactivation absente');
+      throw new Error(mute ? 'option de sourdine absente' : 'option de réactivation absente');
     }
     await choose(option);
   }
 
   async function unmuteSelection() {
-    await openSelectionOption(UNMUTE_LABEL);
-    const confirm = await waitFor(() => findByText(UNMUTE_CONFIRM_LABEL) || (menusClosed() && 'closed'), SUBMENU_TIMEOUT);
+    await openSelectionOption(false);
+    const confirm = await waitFor(() => confirmButton() || (menusClosed() && 'closed'), SUBMENU_TIMEOUT);
     if (confirm && confirm !== 'closed') await choose(confirm);
     await settle();
   }
 
   async function muteSelection(duration) {
-    await openSelectionOption(MUTE_LABEL);
-    const choice = await waitFor(() => findByText(DURATIONS[duration].pattern), MENU_TIMEOUT);
-    const confirm = choice && await waitFor(() => findByText(CONFIRM_LABEL), MENU_TIMEOUT);
+    await openSelectionOption(true);
+    const choice = await waitFor(() => durationOption(duration), MENU_TIMEOUT);
+    const confirm = choice && await waitFor(confirmButton, MENU_TIMEOUT);
     if (!confirm) {
       closeMenu();
       throw new Error('fenêtre de sourdine incomplète');
     }
-    // The text, not the item around it, so a <label> passes it on to its radio.
+    // The <label> itself, which passes the press on to its radio.
     press(choice);
     await sleep(SETTLE_MS);
     await choose(confirm);
@@ -615,7 +640,8 @@
     if (!selecting()) return;
     closeMenu();
     if (await waitFor(() => !selecting(), 500)) return;
-    const close = selectionBar()?.querySelector(CLOSE_ICON);
+    const bar = selectionBar();
+    const close = bar && withIcon(bar, 'ic-close')[0];
     if (close) press(buttonOf(close));
     await waitFor(() => !selecting(), 1000);
   }
@@ -624,7 +650,7 @@
   async function applyToAll(plan, mute, duration) {
     if (!(await enterSelection())) return null;
     try {
-      const result = await sweep(plan, select);
+      const result = await sweep(plan, (title, row) => (isMutedRow(row) === mute ? 'already' : select(title, row)));
       if (result.done) await (mute ? muteSelection(duration) : unmuteSelection());
       return result;
     } finally {
@@ -947,12 +973,16 @@
   // ---------------------------------------------------------------------------
   // Finding the header
   // ---------------------------------------------------------------------------
-  // The chat header has a ⋮ of its own, hence the new-chat button to tell the
-  // list's header apart, and the labels in both languages WhatsApp may use.
-  const MENU_ICON = '[data-icon="menu"], [data-icon*="more"], [aria-label="Menu"]';
-  const NEW_CHAT_ICON = '[data-icon*="new-chat"], [aria-label="New chat"], [aria-label="Nouvelle discussion"]';
+  // The chat header and the selection bar have a ⋮ of their own, hence the
+  // new-chat button to tell the list's header apart.
+  const NEW_CHAT = '[data-testid="new-chat-prefetch-wrapper"]';
 
-  const inHeader = (el) => isShown(el) && !el.closest(NOT_MENUS);
+  const inHeader = (el) => isShown(el) && !el.closest(NOT_MENUS) && !el.closest(SELECTION_BAR);
+
+  function newChatButton() {
+    return [...document.querySelectorAll(NEW_CHAT)].find(inHeader)
+      || [...document.querySelectorAll('header')].flatMap(header => withIcon(header, 'ic-add')).find(inHeader);
+  }
 
   function commonAncestor(a, b) {
     for (let el = a.parentElement; el; el = el.parentElement) if (el.contains(b)) return el;
@@ -962,19 +992,19 @@
   // Where the icon goes: right before the ⋮, among the header's buttons. The
   // anchor is that ⋮, or the new-chat button when no ⋮ was found.
   function headerSlot() {
-    const newChat = [...document.querySelectorAll(NEW_CHAT_ICON)].find(inHeader);
-    const best = [...document.querySelectorAll(MENU_ICON)].filter(inHeader)
+    const newChat = newChatButton();
+    const best = withIcon(document, MORE_ICON).filter(inHeader)
       .map(anchor => ({
         anchor,
-        parent: newChat ? commonAncestor(anchor, newChat) : (anchor.closest('button, [role="button"]') || anchor).parentElement,
+        parent: newChat ? commonAncestor(anchor, newChat) : buttonOf(anchor).parentElement,
       }))
       .filter(slot => slot.parent)
       .reduce((found, slot) => (!found || found.parent.contains(slot.parent) ? slot : found), null);
-    const slot = best || (newChat && { anchor: newChat, parent: (newChat.closest('button, [role="button"]') || newChat).parentElement });
+    const slot = best || (newChat && { anchor: newChat, parent: buttonOf(newChat).parentElement });
     if (!slot?.parent) return null;
     let before = slot.anchor;
     while (before.parentElement !== slot.parent) before = before.parentElement;
-    return { parent: slot.parent, before, anchor: slot.anchor };
+    return { parent: slot.parent, before, anchor: slot.anchor, menu: !!best };
   }
 
   let floating = null;
