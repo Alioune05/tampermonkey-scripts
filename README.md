@@ -264,7 +264,8 @@ The localhost tab closes once the CLI prints that authorization completed.
 
 It only acts when the OAuth `state` is exactly `gdrive-secrets-sync` (the value
 the CLI sends), including when Google nests that request in `continue`. The
-account chooser is left alone, so the Drive grant stays on the account you pick.
+account chooser is passed only when it lists a single account. With several
+accounts, you pick one yourself, so the Drive grant never lands on the wrong one.
 A later page that no longer carries the state is still handled for ten minutes
 in that tab.
 

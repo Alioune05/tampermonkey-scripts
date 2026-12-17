@@ -70,6 +70,16 @@ test('button labels are classified, and Back to safety is never a consent', () =
   assert.equal(classify('Go to settings'), null);
 });
 
+test('the account chooser is passed only when it lists exactly one account', () => {
+  const { soleAccountRow } = load(FILE, ['soleAccountRow']);
+  const row = (email) => ({ el: { email }, email });
+  assert.equal(soleAccountRow([row('me@gmail.com')]).email, 'me@gmail.com');
+  assert.equal(soleAccountRow([row('me@gmail.com'), row('work@corp.com')]), null);
+  assert.equal(soleAccountRow([row(''), { el: {}, email: 'Utiliser un autre compte' }]), null);
+  assert.equal(soleAccountRow([row('me@gmail.com'), row('')]).email, 'me@gmail.com');
+  assert.equal(soleAccountRow([]), null);
+});
+
 test('the unsafe link wins over Advanced, and safety is never chosen', () => {
   const { pickClick } = api();
   assert.equal(pickClick([

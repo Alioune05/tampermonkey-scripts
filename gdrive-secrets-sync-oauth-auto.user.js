@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         gdrive-secrets-sync OAuth Auto
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.0.0
+// @version      1.1.0
 // @description  Click through the gdrive-secrets-sync unverified-app warning and close the localhost tab
 // @icon         https://www.google.com/favicon.ico
 // @match        *://accounts.google.com/o/oauth2/*
@@ -129,8 +129,12 @@
   if (isOurFlow()) markFlow();
   else if (!tabInFlow()) { standDown('no gdrive-secrets-sync state in this tab'); return; }
 
-  // The account chooser is deliberately not clicked. The scope is full Drive,
-  // and the first row is often a work account.
+  // The chooser is only passed when it lists exactly one account. With several,
+  // the grant could land on the wrong Google account, so the user picks.
+  function soleAccountRow(rows) {
+    const accounts = rows.filter(row => /@/.test(row.email || ''));
+    return accounts.length === 1 ? accounts[0].el : null;
+  }
 
   function isVisible(el) {
     if (el.closest('[aria-hidden="true"]')) return false;
@@ -161,7 +165,11 @@
     }
     const pruned = labeled.filter(item => !labeled.some(other => other !== item && item.el.contains(other.el)));
     const choice = pickClick(pruned);
-    return choice ? choice.el : null;
+    if (choice) return choice.el;
+    const rows = [...document.querySelectorAll('[data-identifier]')]
+      .filter(el => el.getAttribute(CLICKED) !== '1' && isVisible(el))
+      .map(el => ({ el, email: el.getAttribute('data-identifier') }));
+    return soleAccountRow(rows);
   }
 
   function tick() {
