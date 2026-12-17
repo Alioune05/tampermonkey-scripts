@@ -2,7 +2,7 @@
   "name": "tampermonkey-scripts",
   "version": "0.0.0",
   "private": true,
-  "description": "Userscripts for YouTube and Riot Games OAuth, plus their lint and test setup",
+  "description": "Userscripts for YouTube, Riot Games OAuth and gdrive-secrets-sync, plus their lint and test setup",
   "license": "MIT",
   "type": "module",
   "scripts": {

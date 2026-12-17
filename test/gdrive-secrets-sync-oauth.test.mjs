@@ -1,0 +1,92 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { load } from './userscript.mjs';
+
+const FILE = 'gdrive-secrets-sync-oauth-auto.user.js';
+
+function flow(href) {
+  const api = load(FILE, ['STATE', 'FLOW_PARAMS', 'isOurFlowUrl', 'isOurFlow'], {
+    location: { href },
+  });
+  return api.isOurFlow();
+}
+
+function api() {
+  return load(FILE, ['normalize', 'classify', 'pickClick']);
+}
+
+const auth = 'https://accounts.google.com/o/oauth2/v2/auth?state=gdrive-secrets-sync'
+  + '&redirect_uri=' + encodeURIComponent('http://127.0.0.1:4321');
+
+test('a request carrying the CLI state is our flow', () => {
+  assert.equal(flow(auth), true);
+});
+
+test('an unrelated OAuth request is not, including another localhost redirect', () => {
+  assert.equal(flow('https://accounts.google.com/o/oauth2/v2/auth?state=gcloud'), false);
+  assert.equal(flow('https://accounts.google.com/o/oauth2/v2/auth?state=gdrive-secrets-sync-evil'), false);
+  assert.equal(
+    flow('https://accounts.google.com/o/oauth2/v2/auth?redirect_uri='
+      + encodeURIComponent('http://127.0.0.1:4321/gdrive-secrets-sync')),
+    false,
+  );
+});
+
+test('the state nested in continue is found, and a lookalike path is not', () => {
+  const warning = 'https://accounts.google.com/signin/oauth/warning?continue=' + encodeURIComponent(auth);
+  const chooser = 'https://accounts.google.com/v3/signin/accountchooser?continue=' + encodeURIComponent(warning);
+  assert.equal(flow(chooser), true);
+
+  const innocent = 'https://accounts.google.com/signin/oauth/warning?continue='
+    + encodeURIComponent('https://evil.example/gdrive-secrets-sync');
+  assert.equal(flow(innocent), false);
+});
+
+test('a continue that was percent-encoded twice still counts', () => {
+  const href = 'https://accounts.google.com/v3/signin/accountchooser?continue='
+    + encodeURIComponent(encodeURIComponent(auth));
+  assert.equal(flow(href), true);
+});
+
+test('a malformed continue is refused rather than thrown on', () => {
+  assert.equal(flow('https://accounts.google.com/o/oauth2/auth?continue=%%%'), false);
+});
+
+test('button labels are classified, and Back to safety is never a consent', () => {
+  const { classify } = api();
+  assert.equal(classify('Revenir en lieu sûr'), 'safety');
+  assert.equal(classify('  Back to safety  '), 'safety');
+  assert.equal(classify('Paramètres avancés'), 'advanced');
+  assert.equal(classify('Advanced'), 'advanced');
+  assert.equal(classify('Accéder à gdrive-secrets-sync-cli (non sécurisé)'), 'unsafe');
+  assert.equal(classify('Accéder à gdrive-secrets-sync-cli (non sécurisée)'), 'unsafe');
+  assert.equal(classify('Go to gdrive-secrets-sync-cli (unsafe)'), 'unsafe');
+  assert.equal(classify('Accéder à gdrive-secrets-sync-cli', 'Accéder à gdrive-secrets-sync-cli (non sécurisé)'), 'unsafe');
+  assert.equal(classify('Continuer'), 'consent');
+  assert.equal(classify('Continue'), 'consent');
+  assert.equal(classify('Autoriser'), 'consent');
+  assert.equal(classify('Allow'), 'consent');
+  assert.equal(classify('Revenir en lieu sûr maintenant'), null);
+  assert.equal(classify('Go to settings'), null);
+});
+
+test('the unsafe link wins over Advanced, and safety is never chosen', () => {
+  const { pickClick } = api();
+  assert.equal(pickClick([
+    { kind: 'advanced', visible: true },
+    { kind: 'unsafe', visible: true },
+  ]).kind, 'unsafe');
+  assert.equal(pickClick([
+    { kind: 'unsafe', visible: false },
+    { kind: 'advanced', visible: true },
+  ]).kind, 'advanced');
+  assert.equal(pickClick([
+    { kind: 'safety', visible: true },
+    { kind: 'consent', visible: true },
+  ]).kind, 'consent');
+  assert.equal(pickClick([
+    { kind: 'consent', visible: true },
+    { kind: 'advanced', visible: true },
+  ]).kind, 'advanced');
+  assert.equal(pickClick([{ kind: 'safety', visible: true }]), null);
+});

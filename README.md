@@ -1,7 +1,7 @@
 # tampermonkey-scripts
 
-Personal userscripts for YouTube, WhatsApp Web and the Riot Games OAuth flow, plus the lint
-and test setup that keeps them honest.
+Personal userscripts for YouTube, WhatsApp Web, the Riot Games login and the
+gdrive-secrets-sync consent screen, plus the lint and test setup that keeps them honest.
 
 Each script is a single self-contained file. There is no build step, so the file
 installed in Tampermonkey is exactly the file in this repository.
@@ -20,6 +20,7 @@ a script and confirm the install prompt:
 - [whatsapp-mute-chats.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/whatsapp-mute-chats.user.js)
 - [riot-fb-oauth-auto.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/riot-fb-oauth-auto.user.js)
 - [riot-google-oauth-auto.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/riot-google-oauth-auto.user.js)
+- [gdrive-secrets-sync-oauth-auto.user.js](https://raw.githubusercontent.com/Alioune05/tampermonkey-scripts/main/gdrive-secrets-sync-oauth-auto.user.js)
 
 Updates are pulled from `main` through `@updateURL`, so a change only reaches the
 browser once it is pushed **and** `@version` has been bumped.
@@ -253,6 +254,19 @@ to read, leaves the tab open.
 Two things to know if they ever go quiet: a refusal is reported with
 `console.debug` (enable Verbose in the devtools console), and if Riot moves its
 callback to another domain the fix is to add that host to `RIOT_HOSTS`.
+
+### gdrive-secrets-sync-oauth-auto
+
+Clicks through the Google screen that blocks `gdrive-secrets-sync` on an
+unverified app: "Paramètres avancés", then "Accéder à … (non sécurisé)", or
+"Continuer" on the testing-mode screen. "Revenir en lieu sûr" is never clicked.
+The localhost tab closes once the CLI prints that authorization completed.
+
+It only acts when the OAuth `state` is exactly `gdrive-secrets-sync` (the value
+the CLI sends), including when Google nests that request in `continue`. The
+account chooser is left alone, so the Drive grant stays on the account you pick.
+A later page that no longer carries the state is still handled for ten minutes
+in that tab.
 
 ## Development
 
