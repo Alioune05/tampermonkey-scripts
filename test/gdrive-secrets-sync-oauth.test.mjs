@@ -4,9 +4,10 @@ import { load } from './userscript.mjs';
 
 const FILE = 'gdrive-secrets-sync-oauth-auto.user.js';
 
-function flow(href) {
-  const api = load(FILE, ['STATE', 'FLOW_PARAMS', 'isOurFlowUrl', 'isOurFlow'], {
+function flow(href, html = '') {
+  const api = load(FILE, ['STATE', 'FLOW_PARAMS', 'isOurFlowUrl', 'STATE_IN_PAGE', 'isOurFlow'], {
     location: { href },
+    document: { documentElement: { innerHTML: html } },
   });
   return api.isOurFlow();
 }
@@ -46,6 +47,17 @@ test('a continue that was percent-encoded twice still counts', () => {
   const href = 'https://accounts.google.com/v3/signin/accountchooser?continue='
     + encodeURIComponent(encodeURIComponent(auth));
   assert.equal(flow(href), true);
+});
+
+test('the account chooser URL without state is ours when the page carries the state', () => {
+  const chooser = 'https://accounts.google.com/v3/signin/accountchooser';
+  assert.equal(flow(chooser, '<a href="/signin?state=gdrive-secrets-sync&amp;x=1">'), true);
+  assert.equal(flow(chooser, 'window.IJ_values = [\'\\x26state\\x3dgdrive-secrets-sync\\x26o2v\']'), true);
+  assert.equal(flow(chooser, '["state","gdrive-secrets-sync"]'), true);
+  assert.equal(flow(chooser, '[&quot;state&quot;,&quot;gdrive-secrets-sync&quot;]'), true);
+  assert.equal(flow(chooser, 'state=gcloud client_id=447404492219'), false);
+  assert.equal(flow(chooser, 'state=gdrive-secrets-sync-evil'), false);
+  assert.equal(flow(chooser, 'gdrive-secrets-sync'), false);
 });
 
 test('a malformed continue is refused rather than thrown on', () => {

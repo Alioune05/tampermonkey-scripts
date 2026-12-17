@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         gdrive-secrets-sync OAuth Auto
 // @namespace    https://github.com/Alioune05/tampermonkey-scripts
-// @version      1.1.0
+// @version      1.1.1
 // @description  Click through the gdrive-secrets-sync unverified-app warning and close the localhost tab
 // @icon         https://www.google.com/favicon.ico
 // @match        *://accounts.google.com/o/oauth2/*
@@ -87,8 +87,13 @@
     return false;
   }
 
+  // The account chooser URL drops `state`, but the same request is still in the
+  // page (WIZ_global_data, IJ_values, the noscript refresh), in plain or escaped form.
+  // shortcut: regex over page source, a Google markup change breaks it silently, upgrade to the parsed WIZ data if that happens.
+  const STATE_IN_PAGE = /state(?:[^a-z0-9]|u003d|x3d|quot)+gdrive-secrets-sync(?![\w-])/i;
+
   function isOurFlow() {
-    return isOurFlowUrl(location.href);
+    return isOurFlowUrl(location.href) || STATE_IN_PAGE.test(document.documentElement.innerHTML);
   }
 
   function isFresh(at) {

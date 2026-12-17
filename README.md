@@ -263,7 +263,8 @@ unverified app: "Paramètres avancés", then "Accéder à … (non sécurisé)",
 The localhost tab closes once the CLI prints that authorization completed.
 
 It only acts when the OAuth `state` is exactly `gdrive-secrets-sync` (the value
-the CLI sends), including when Google nests that request in `continue`. The
+the CLI sends), in the URL, nested in `continue`, or in the page source (the
+account chooser URL drops it). The
 account chooser is passed only when it lists a single account. With several
 accounts, you pick one yourself, so the Drive grant never lands on the wrong one.
 A later page that no longer carries the state is still handled for ten minutes
